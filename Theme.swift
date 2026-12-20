@@ -80,6 +80,8 @@ struct FlowLayout: Layout {
 struct GenreChip: View {
     let text: String
     var onRemove: (() -> Void)?
+    /// Highlights the chip, for chips used as filter toggles.
+    var isSelected = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -93,10 +95,10 @@ struct GenreChip: View {
             }
         }
         .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(Theme.ink)
+        .foregroundStyle(isSelected ? Color.white : Theme.ink)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
-        .background(Capsule().fill(Theme.ink.opacity(0.08)))
+        .background(Capsule().fill(isSelected ? Theme.ink : Theme.ink.opacity(0.08)))
         .overlay(Capsule().strokeBorder(Theme.ink.opacity(0.12)))
     }
 }

@@ -55,6 +55,10 @@ final class Book {
     var dateDNF: Date?
     var dateAdded: Date = Date.now
     var dateRead: Date?
+    /// The reader's star rating from 1 to 5; 0 means not rated.
+    var rating: Int = 0
+    /// The reader's own written review.
+    var review: String = ""
 
     var loanStatus: LoanStatus = LoanStatus.none
     var loanFriend: String = ""
@@ -75,6 +79,20 @@ final class Book {
         }
     }
 
+    /// Further positions when one book collects several volumes (e.g. parts 1 and 2 in one book).
+    /// `seriesPosition` holds the lowest; these are the rest.
+    var seriesAdditionalPositions: [Double] = []
+
+    /// Every series position this book covers, ascending.
+    var seriesPositions: [Double] {
+        get { (seriesPosition.map { [$0] } ?? []) + seriesAdditionalPositions }
+        set {
+            let sorted = Array(Set(newValue)).sorted()
+            seriesPosition = sorted.first
+            seriesAdditionalPositions = Array(sorted.dropFirst())
+        }
+    }
+
     init(title: String = "") {
         self.title = title
     }
@@ -91,7 +109,11 @@ final class Book {
     /// "Series title #2" style label, if the book belongs to a series.
     var seriesLabel: String? {
         guard let series else { return nil }
-        if let seriesPosition { return "\(series.title) #\(seriesPosition.formatted(.number.grouping(.never)))" }
+        let positions = seriesPositions
+        if !positions.isEmpty {
+            let text = positions.map { $0.formatted(.number.grouping(.never)) }.joined(separator: ", ")
+            return "\(series.title) #\(text)"
+        }
         return series.title
     }
 

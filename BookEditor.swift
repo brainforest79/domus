@@ -26,7 +26,7 @@ struct BookEditor: View {
     @State private var genres: [String] = []
     @State private var newGenre = ""
     @State private var seriesTitle = ""
-    @State private var seriesNumber: Double?
+    @State private var seriesNumbers: [Double] = []
     @State private var coverData: Data?
     @State private var coverURL: URL?
 
@@ -36,8 +36,9 @@ struct BookEditor: View {
     @State private var showCoverChooser = false
     @State private var statusMessage: String?
     @State private var showImporter = false
+    @State private var showCoverScanner = false
 
-    init(book: Book? = nil, prefill: BookMetadata? = nil, onSaved: ((Book) -> Void)? = nil) {
+    init(book: Book? = nil, prefill: BookMetadata? = nil, series: Series? = nil, nextSeriesNumber: Double? = nil, onSaved: ((Book) -> Void)? = nil) {
         self.book = book
         self.onSaved = onSaved
         shouldFetchCover = book == nil && prefill != nil
@@ -52,7 +53,7 @@ struct BookEditor: View {
             _pageCount = State(initialValue: book.pageCount)
             _genres = State(initialValue: book.genres)
             _seriesTitle = State(initialValue: book.series?.title ?? "")
-            _seriesNumber = State(initialValue: book.seriesPosition)
+            _seriesNumbers = State(initialValue: book.seriesPositions)
             _coverData = State(initialValue: book.coverData)
         } else if let prefill {
             _title = State(initialValue: prefill.title)
@@ -64,6 +65,12 @@ struct BookEditor: View {
             _year = State(initialValue: prefill.year)
             _pageCount = State(initialValue: prefill.pageCount)
             _coverURL = State(initialValue: prefill.coverURL)
+        }
+        // Adding from within a series: start with the series (and its authors) filled in.
+        if book == nil, let series {
+            _seriesTitle = State(initialValue: series.title)
+            _seriesNumbers = State(initialValue: nextSeriesNumber.map { [$0] } ?? [])
+            if prefill == nil { _authors = State(initialValue: series.authorsSummary) }
         }
     }
 
@@ -104,6 +111,11 @@ struct BookEditor: View {
                 showCoverChooser = false
             }
         }
+        .sheet(isPresented: $showCoverScanner) {
+            ScanSheet { metadata, found in
+                Task { await applyScanned(metadata, found: found) }
+            }
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.image]) { result in
             guard case .success(let url) = result else { return }
             let scoped = url.startAccessingSecurityScopedResource()
@@ -141,6 +153,7 @@ struct BookEditor: View {
             VStack(spacing: 8) {
                 Button("Choose Image…") { showImporter = true }
                 Button("Paste Image") { pasteImage() }
+                Button("Scan Cover…") { showCoverScanner = true }
                 Button("Fetch from ISBN") { Task { await fetchCover() } }
                     .disabled(!BookLookupService.isValidISBN(isbn) || isFetchingCover)
                 Button("Remove Cover", role: .destructive) { coverData = nil }
@@ -226,7 +239,7 @@ struct BookEditor: View {
                     }
                 }
                 .frame(maxWidth: 360, alignment: .leading)
-                SeriesNumberPicker(number: $seriesNumber)
+                SeriesNumberPicker(numbers: $seriesNumbers)
             }
         }
     }
@@ -279,7 +292,31 @@ struct BookEditor: View {
                     .fixedSize()
                 }
             }
+            if !matchingGenres.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(matchingGenres, id: \.self) { genre in
+                        Button(genre) { addExistingGenre(genre) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+            }
         }
+    }
+
+    /// Existing genres matching what the user has typed so far (case/diacritic-insensitive).
+    private var matchingGenres: [String] {
+        let query = newGenre.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        return suggestedGenres
+            .filter { $0.localizedStandardContains(query) }
+            .prefix(8)
+            .map { $0 }
+    }
+
+    private func addExistingGenre(_ genre: String) {
+        genres.append(genre)
+        newGenre = ""
     }
 
     private var descriptionSection: some View {
@@ -344,6 +381,30 @@ struct BookEditor: View {
         }
     }
 
+    /// Uses the ISBN scanned from the barcode to fill in missing details and replace the cover.
+    private func applyScanned(_ metadata: BookMetadata, found: Bool) async {
+        isbn = metadata.isbn
+        guard found else {
+            statusMessage = "No match found for this ISBN."
+            return
+        }
+        if title.isEmpty { title = metadata.title }
+        if authors.isEmpty { authors = metadata.authors.joined(separator: ", ") }
+        if publisher.isEmpty { publisher = metadata.publisher }
+        if language.isEmpty { language = metadata.language }
+        if summary.isEmpty { summary = metadata.summary }
+        if year == nil { year = metadata.year }
+        if pageCount == nil { pageCount = metadata.pageCount }
+        isFetchingCover = true
+        defer { isFetchingCover = false }
+        if let cover = await BookLookupService.cover(for: metadata) {
+            coverData = cover
+            statusMessage = nil
+        } else {
+            statusMessage = "Filled in the details, but no cover was found."
+        }
+    }
+
     /// Fetches every available cover and lets the user pick one (applied directly if only one exists).
     private func fetchCover() async {
         isFetchingCover = true
@@ -394,13 +455,13 @@ struct BookEditor: View {
         let seriesName = seriesTitle.trimmingCharacters(in: .whitespaces)
         if seriesName.isEmpty {
             target.series = nil
-            target.seriesPosition = nil
+            target.seriesPositions = []
         } else {
             let existing = allSeries.first { $0.title.caseInsensitiveCompare(seriesName) == .orderedSame }
             let series = existing ?? Series(title: seriesName)
             if existing == nil { context.insert(series) }
             target.series = series
-            target.seriesPosition = seriesNumber
+            target.seriesPositions = seriesNumbers
         }
         // Look up author info in the background; the book page shows it once it arrives.
         Task { await AuthorStore.ensureAuthors(for: target, in: context) }
@@ -409,32 +470,52 @@ struct BookEditor: View {
     }
 }
 
-/// Chips for volumes 1–10 plus a field for anything else (e.g. 0.5 or 11). Tapping the selected chip clears it.
+/// Chips for volumes 1–10 plus a field for anything else (e.g. 0.5 or 11).
+/// Several can be selected when one book collects multiple volumes; tapping a selected chip clears it.
 private struct SeriesNumberPicker: View {
-    @Binding var number: Double?
+    @Binding var numbers: [Double]
+    @State private var other: Double?
+
+    /// Selected values outside 1–10, shown as extra chips so they can be removed.
+    private var customValues: [Double] {
+        numbers.filter { $0 < 1 || $0 > 10 || $0 != $0.rounded() }.sorted()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Number in series").font(.caption).foregroundStyle(.secondary)
+            Text("Number in series (select several if the book collects multiple volumes)")
+                .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 6) {
                 ForEach(1...10, id: \.self) { value in
+                    chip(Double(value))
+                }
+                ForEach(customValues, id: \.self) { value in
                     chip(value)
                 }
                 Spacer(minLength: 8)
-                TextField("Other", value: $number, format: .number.grouping(.never))
+                TextField("Other", value: $other, format: .number.grouping(.never))
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 64)
+                    .onSubmit {
+                        if let other, !numbers.contains(other) { numbers.append(other) }
+                        other = nil
+                    }
             }
         }
     }
 
-    private func chip(_ value: Int) -> some View {
-        let selected = number == Double(value)
+    private func chip(_ value: Double) -> some View {
+        let selected = numbers.contains(value)
+        let label = value.formatted(.number.grouping(.never))
         return Button {
-            number = selected ? nil : Double(value)
+            if selected {
+                numbers.removeAll { $0 == value }
+            } else {
+                numbers.append(value)
+            }
         } label: {
-            Text("\(value)")
+            Text(label)
                 .font(.callout.weight(.medium))
                 .frame(minWidth: 22)
                 .padding(.vertical, 4)
@@ -443,7 +524,7 @@ private struct SeriesNumberPicker: View {
                 .background(Capsule().fill(selected ? Theme.accent : Theme.ink.opacity(0.08)))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Book \(value)")
+        .accessibilityLabel("Book \(label)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

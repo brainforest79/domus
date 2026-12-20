@@ -39,6 +39,12 @@ struct SeriesListView: View {
 struct SeriesRow: View {
     let series: Series
 
+    /// Genres on any book in the series, in series order, ignoring case.
+    private var genres: [String] {
+        var seen = Set<String>()
+        return series.sortedBooks.flatMap(\.genres).filter { seen.insert($0.lowercased()).inserted }
+    }
+
     var body: some View {
         HStack(spacing: 18) {
             HStack(spacing: -22) {
@@ -59,6 +65,15 @@ struct SeriesRow: View {
                 if !series.authorsSummary.isEmpty {
                     Text(series.authorsSummary).font(.system(size: 12)).foregroundStyle(Theme.secondary)
                 }
+                if !genres.isEmpty {
+                    FlowLayout(spacing: 6) {
+                        ForEach(genres.prefix(6), id: \.self) { GenreChip(text: $0) }
+                        if genres.count > 6 {
+                            Text("+\(genres.count - 6)").font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
             Spacer()
             let readCount = series.books.filter(\.isRead).count
@@ -78,7 +93,116 @@ struct SeriesDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var showEditor = false
+    @State private var showNewBook = false
     @State private var confirmDelete = false
+    @State private var newGenre = ""
+    @Query private var allBooks: [Book]
+
+    /// The next whole volume number after the highest one already in the series.
+    private var nextNumber: Double {
+        let highest = series.books.flatMap(\.seriesPositions).max() ?? 0
+        return highest.rounded(.down) + 1
+    }
+
+    /// Genres on any book in the series, keeping first-seen order and ignoring case.
+    private var genresInSeries: [String] {
+        var seen = Set<String>()
+        return series.sortedBooks.flatMap(\.genres).filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    private func bookCount(with genre: String) -> Int {
+        series.books.filter { $0.genres.contains { $0.caseInsensitiveCompare(genre) == .orderedSame } }.count
+    }
+
+    /// Genres elsewhere in the library that the series doesn't have yet.
+    private var suggestions: [String] {
+        let used = Set(genresInSeries.map { $0.lowercased() })
+        var seen = Set<String>()
+        return allBooks.flatMap(\.genres)
+            .filter { !used.contains($0.lowercased()) && seen.insert($0.lowercased()).inserted }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Adds a genre to every book in the series (skipping books that already have it).
+    private func addGenreToAll(_ genre: String) {
+        let trimmed = genre.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        for book in series.books where !book.genres.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            book.genres.append(trimmed)
+        }
+        newGenre = ""
+    }
+
+    private func removeGenreFromAll(_ genre: String) {
+        for book in series.books {
+            book.genres.removeAll { $0.caseInsensitiveCompare(genre) == .orderedSame }
+        }
+    }
+
+    private var seriesGenres: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Genres (applies to every book in the series)")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.secondary)
+            FlowLayout(spacing: 8) {
+                ForEach(genresInSeries, id: \.self) { genre in
+                    let count = bookCount(with: genre)
+                    if count == series.books.count {
+                        GenreChip(text: genre) { removeGenreFromAll(genre) }
+                    } else {
+                        // Only some books have this genre: click to give it to all of them.
+                        HStack(spacing: 6) {
+                            Button { addGenreToAll(genre) } label: {
+                                GenreChip(text: "\(genre) · \(count)/\(series.books.count)  + all")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Only \(count) of \(series.books.count) books have this genre. Click to add it to all.")
+                            Button { removeGenreFromAll(genre) } label: {
+                                Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(genre) from all books")
+                        }
+                    }
+                }
+                TextField("Add genre to all books", text: $newGenre)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+                    .onSubmit { addGenreToAll(newGenre) }
+                if !suggestions.isEmpty {
+                    Menu("Existing genres") {
+                        ForEach(suggestions, id: \.self) { genre in
+                            Button(genre) { addGenreToAll(genre) }
+                        }
+                    }
+                    .fixedSize()
+                }
+            }
+
+            // As the user types, offer matching genres already used in the library.
+            if !matchingGenres.isEmpty {
+                FlowLayout(spacing: 8) {
+                    Text("Matches:").font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                    ForEach(matchingGenres, id: \.self) { genre in
+                        Button { addGenreToAll(genre) } label: { GenreChip(text: genre) }
+                            .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Library genres containing the typed text (case/diacritic-insensitive), excluding ones
+    /// every book in the series already has.
+    private var matchingGenres: [String] {
+        let query = newGenre.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        var seen = Set<String>()
+        return allBooks.flatMap(\.genres)
+            .filter { $0.localizedStandardContains(query) && seen.insert($0.lowercased()).inserted }
+            .filter { bookCount(with: $0) < series.books.count }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
 
     var body: some View {
         ScrollView {
@@ -88,12 +212,8 @@ struct SeriesDetailView: View {
                     Text("\(series.books.count) books · \(series.authorsSummary)")
                         .foregroundStyle(Theme.secondary)
                 }
-                if series.books.isEmpty {
-                    Text("No books in this series yet. Choose Edit to add some.")
-                        .foregroundStyle(Theme.secondary)
-                } else {
-                    BookGrid(books: series.sortedBooks)
-                }
+                seriesGenres
+                BookGrid(books: series.sortedBooks, onAdd: { showNewBook = true }, addLabel: "Add book in series")
             }
             .padding(40)
         }
@@ -105,6 +225,7 @@ struct SeriesDetailView: View {
             }
         }
         .sheet(isPresented: $showEditor) { SeriesEditor(series: series) }
+        .sheet(isPresented: $showNewBook) { BookEditor(series: series, nextSeriesNumber: nextNumber) }
         .confirmationDialog("Delete the series “\(series.title)”?", isPresented: $confirmDelete) {
             Button("Delete Series", role: .destructive) {
                 dismiss()

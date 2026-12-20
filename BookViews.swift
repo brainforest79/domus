@@ -51,7 +51,11 @@ struct BookCard: View {
 /// Adaptive grid of book cards that push the detail view.
 struct BookGrid: View {
     let books: [Book]
+    /// When set, a dashed "add" tile is shown after the books and calls this when clicked.
+    var onAdd: (() -> Void)?
+    var addLabel = "Add book"
     @Environment(\.modelContext) private var context
+    @State private var finishedBook: Book?
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 190), spacing: 28, alignment: .top)], alignment: .leading, spacing: 34) {
@@ -62,13 +66,109 @@ struct BookGrid: View {
                 .buttonStyle(.plain)
                 .contextMenu {
                     Button(book.isReading ? "Stop Reading" : "Start Reading") { book.setReading(!book.isReading) }
-                    Button(book.isRead ? "Mark as Unread" : "Mark as Read") { book.setRead(!book.isRead) }
+                    Button(book.isRead ? "Mark as Unread" : "Mark as Read") {
+                        book.setRead(!book.isRead)
+                        if book.isRead { finishedBook = book }
+                    }
                     Button(book.isDNF ? "Remove DNF" : "Did Not Finish") { book.setDNF(!book.isDNF) }
                     Divider()
                     Button("Delete", role: .destructive) { context.delete(book) }
                 }
             }
+            if let onAdd {
+                Button(action: onAdd) { AddBookTile(label: addLabel) }
+                    .buttonStyle(.plain)
+            }
         }
+        .sheet(item: $finishedBook) { FinishedBookSheet(book: $0) }
+    }
+}
+
+/// Shown right after a book is marked as read: cover, title, star rating and a review.
+/// Edits save straight to the book, so closing with "Done" or "Skip" keeps whatever was entered.
+struct FinishedBookSheet: View {
+    @Bindable var book: Book
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Text("You finished a book!").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
+            CoverView(book: book, width: 120)
+            VStack(spacing: 4) {
+                Text(book.title.isEmpty ? "Untitled" : book.title)
+                    .font(Theme.serif(22))
+                    .multilineTextAlignment(.center)
+                if !book.authorsText.isEmpty {
+                    Text(book.authorsText).font(.system(size: 13)).foregroundStyle(Theme.secondary)
+                }
+            }
+
+            HStack(spacing: 6) {
+                ForEach(1...5, id: \.self) { star in
+                    Button {
+                        book.rating = book.rating == star ? 0 : star
+                    } label: {
+                        Image(systemName: star <= book.rating ? "star.fill" : "star")
+                            .font(.system(size: 28))
+                            .foregroundStyle(star <= book.rating ? Color.orange : Theme.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(star) star\(star == 1 ? "" : "s")")
+                    .focusEffectDisabled()
+                }
+            }
+
+            TextEditor(text: $book.review)
+                .font(.system(size: 13))
+                .scrollContentBackground(.hidden)
+                .padding(10)
+                .frame(height: 120)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.7)))
+                .overlay(alignment: .topLeading) {
+                    if book.review.isEmpty {
+                        Text("Write a review (optional)…")
+                            .foregroundStyle(Theme.secondary)
+                            .padding(15)
+                            .allowsHitTesting(false)
+                    }
+                }
+
+            HStack {
+                Spacer()
+                Button(book.rating == 0 && book.review.isEmpty ? "Skip" : "Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Done") { dismiss() }
+                    .buttonStyle(PillButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(28)
+        .frame(width: 420)
+        .background(Theme.panel)
+    }
+}
+
+/// Dashed book outline with a plus sign, sized like a BookCard cover.
+struct AddBookTile: View {
+    let label: String
+    var width: CGFloat = 150
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            RoundedRectangle(cornerRadius: 3)
+                .strokeBorder(Theme.secondary.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                .frame(width: width, height: width * 1.5)
+                .overlay {
+                    Image(systemName: "plus")
+                        .font(.system(size: width / 4, weight: .light))
+                        .foregroundStyle(Theme.secondary)
+                }
+            Text(label)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+                .frame(width: width, alignment: .leading)
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -78,7 +178,7 @@ enum ReadFilter: String, CaseIterable, Identifiable {
 }
 
 enum BookSort: String, CaseIterable, Identifiable {
-    case title = "Title", author = "Author", recent = "Recently Added"
+    case title = "Title", author = "Author", genre = "Genre", recent = "Recently Added"
     var id: String { rawValue }
 }
 
@@ -86,10 +186,22 @@ struct LibraryView: View {
     @Query(sort: \Book.title) private var books: [Book]
     @State private var filter: ReadFilter = .all
     @State private var sort: BookSort = .title
+    @State private var selectedGenres: Set<String> = []
+
+    /// Every genre in the library, sorted alphabetically (case-insensitive, deduplicated).
+    private var allGenres: [String] {
+        var seen = Set<String>()
+        return books.flatMap(\.genres)
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
 
     private var visibleBooks: [Book] {
+        let wanted = Set(selectedGenres.map { $0.lowercased() })
         let filtered = books.filter {
-            switch filter {
+            // With genres selected, a book must have at least one of them.
+            if !wanted.isEmpty, !$0.genres.contains(where: { wanted.contains($0.lowercased()) }) { return false }
+            return switch filter {
             case .all: true
             case .reading: $0.isReading
             case .read: $0.isRead
@@ -97,10 +209,52 @@ struct LibraryView: View {
             case .unread: !$0.isRead && !$0.isReading && !$0.isDNF
             }
         }
-        switch sort {
-        case .title: return filtered.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        case .author: return filtered.sorted { $0.authorsText.localizedStandardCompare($1.authorsText) == .orderedAscending }
-        case .recent: return filtered.sorted { $0.dateAdded > $1.dateAdded }
+        return sortedGrouped(filtered)
+    }
+
+    /// Sorts by the chosen field. Books in the same series stay together, ordered by their position
+    /// (first book first), and the series as a whole sorts by its first book's field.
+    private func sortedGrouped(_ books: [Book]) -> [Book] {
+        func position(_ book: Book) -> Double { book.seriesPosition ?? .greatestFiniteMagnitude }
+        func text(_ book: Book) -> String {
+            switch sort {
+            case .title: book.series?.title ?? book.title
+            case .author: book.authorsText
+            case .genre: book.genres.first ?? ""
+            case .recent: ""
+            }
+        }
+
+        // Within a series, the lowest-numbered book represents the whole series.
+        var leader: [PersistentIdentifier: Book] = [:]
+        for book in books {
+            guard let id = book.series?.persistentModelID else { continue }
+            if let current = leader[id], position(current) <= position(book) { continue }
+            leader[id] = book
+        }
+        func rep(_ book: Book) -> Book {
+            book.series.flatMap { leader[$0.persistentModelID] } ?? book
+        }
+
+        return books.sorted { a, b in
+            let ra = rep(a), rb = rep(b)
+            if sort == .recent {
+                if ra.dateAdded != rb.dateAdded { return ra.dateAdded > rb.dateAdded }
+            } else {
+                // Books without a genre sort last.
+                if sort == .genre, ra.genres.isEmpty != rb.genres.isEmpty { return rb.genres.isEmpty }
+                let order = text(ra).localizedStandardCompare(text(rb))
+                if order != .orderedSame { return order == .orderedAscending }
+            }
+            // Same group: keep a series together, then order by position, then title.
+            if let sa = a.series, let sb = b.series, sa.persistentModelID == sb.persistentModelID {
+                if position(a) != position(b) { return position(a) < position(b) }
+            } else if a.series != nil || b.series != nil {
+                let ka = a.series?.title ?? a.title, kb = b.series?.title ?? b.title
+                let order = ka.localizedStandardCompare(kb)
+                if order != .orderedSame { return order == .orderedAscending }
+            }
+            return a.title.localizedStandardCompare(b.title) == .orderedAscending
         }
     }
 
@@ -127,6 +281,28 @@ struct LibraryView: View {
                         .frame(width: 190)
                     }
                     .fixedSize()
+                }
+
+                if !allGenres.isEmpty {
+                    FlowLayout(spacing: 8) {
+                        ForEach(allGenres, id: \.self) { genre in
+                            let selected = selectedGenres.contains(genre)
+                            Button {
+                                if selected { selectedGenres.remove(genre) } else { selectedGenres.insert(genre) }
+                            } label: {
+                                GenreChip(text: genre, isSelected: selected)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                        if !selectedGenres.isEmpty {
+                            Button("Clear") { selectedGenres.removeAll() }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.accent)
+                                .padding(.horizontal, 6)
+                        }
+                    }
                 }
 
                 if books.isEmpty {
@@ -169,6 +345,7 @@ private struct BookDetailContent: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showEditor = false
     @State private var showLoan = false
+    @State private var showFinished = false
     @State private var confirmDelete = false
     @State private var showEPUBImporter = false
     @State private var epubError: String?
@@ -200,6 +377,7 @@ private struct BookDetailContent: View {
         }
         .sheet(isPresented: $showEditor) { BookEditor(book: book) }
         .sheet(isPresented: $showLoan) { LoanSheet(book: book) }
+        .sheet(isPresented: $showFinished) { FinishedBookSheet(book: book) }
         .fileImporter(isPresented: $showEPUBImporter, allowedContentTypes: [.epub]) { result in
             guard case .success(let url) = result else { return }
             Task {
@@ -313,6 +491,8 @@ private struct BookDetailContent: View {
 
                 AuthorCards(book: book)
 
+                if book.isRead { ratingAndReview }
+
                 VStack(alignment: .leading, spacing: 10) {
                     sectionTitle("Notes")
                     TextEditor(text: $book.notes)
@@ -370,6 +550,7 @@ private struct BookDetailContent: View {
 
             Button {
                 book.setRead(!book.isRead)
+                if book.isRead { showFinished = true }
             } label: {
                 Label(book.isRead ? "Read" : "Mark as Read", systemImage: book.isRead ? "checkmark.circle.fill" : "checkmark.circle")
             }
@@ -393,6 +574,47 @@ private struct BookDetailContent: View {
             .buttonStyle(CircleIconStyle())
         }
         .padding(.top, 6)
+    }
+
+    /// Star rating and written review, shown once the book is marked as read.
+    private var ratingAndReview: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                sectionTitle("Your Rating")
+                HStack(spacing: 4) {
+                    ForEach(1...5, id: \.self) { star in
+                        Button {
+                            // Clicking the current rating again clears it.
+                            book.rating = book.rating == star ? 0 : star
+                        } label: {
+                            Image(systemName: star <= book.rating ? "star.fill" : "star")
+                                .font(.system(size: 20))
+                                .foregroundStyle(star <= book.rating ? Color.orange : Theme.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(star) star\(star == 1 ? "" : "s")")
+                        .focusEffectDisabled()
+                    }
+                }
+                if book.rating > 0 {
+                    Text("\(book.rating) / 5").font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                }
+            }
+            TextEditor(text: $book.review)
+                .font(.system(size: 13))
+                .scrollContentBackground(.hidden)
+                .padding(10)
+                .frame(minHeight: 110)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.7)))
+                .overlay(alignment: .topLeading) {
+                    if book.review.isEmpty {
+                        Text("Write a review of this book…")
+                            .foregroundStyle(Theme.secondary)
+                            .padding(15)
+                            .allowsHitTesting(false)
+                    }
+                }
+        }
     }
 
     private var loanBanner: some View {
@@ -597,6 +819,12 @@ private struct SeriesBookStrip: View {
     let series: Series
     let current: Book
     let onSelect: (Book) -> Void
+    @State private var showNewBook = false
+
+    /// The next whole volume number after the highest one already in the series.
+    private var nextNumber: Double {
+        (series.books.flatMap(\.seriesPositions).max() ?? 0).rounded(.down) + 1
+    }
 
     private var books: [Book] { series.sortedBooks }
     private var index: Int? { books.firstIndex { $0.persistentModelID == current.persistentModelID } }
@@ -631,6 +859,8 @@ private struct SeriesBookStrip: View {
                         ForEach(books) { book in
                             tile(book).id(book.persistentModelID)
                         }
+                        Button { showNewBook = true } label: { AddBookTile(label: "Add book in series", width: 70) }
+                            .buttonStyle(.plain)
                     }
                     .padding(.vertical, 6)
                     .padding(.horizontal, 4)
@@ -638,6 +868,7 @@ private struct SeriesBookStrip: View {
                 .onAppear { proxy.scrollTo(current.persistentModelID, anchor: .center) }
             }
         }
+        .sheet(isPresented: $showNewBook) { BookEditor(series: series, nextSeriesNumber: nextNumber) }
     }
 
     private func step(_ offset: Int) {
@@ -651,7 +882,7 @@ private struct SeriesBookStrip: View {
             VStack(spacing: 6) {
                 CoverView(book: book, width: 70)
                     .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.accent, lineWidth: isCurrent ? 3 : 0))
-                Text(book.seriesPosition.map { $0.formatted(.number.grouping(.never)) } ?? "–")
+                Text(book.seriesPositions.isEmpty ? "–" : book.seriesPositions.map { $0.formatted(.number.grouping(.never)) }.joined(separator: ", "))
                     .font(.system(size: 12, weight: isCurrent ? .bold : .regular))
                     .foregroundStyle(isCurrent ? Theme.accent : Theme.ink)
             }
