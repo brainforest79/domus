@@ -422,7 +422,7 @@ struct EPUBWebView: NSViewRepresentable {
     /// which stay consistent under the web view's page zoom.
     private static let runtime = #"""
     (function () {
-        var d = { cfg: __CONFIG__, fraction: 0 };
+        var d = { cfg: __CONFIG__, fraction: 0, page: 0, pages: 1 };
         var style = document.createElement('style');
         style.id = 'domus-style';
         document.documentElement.appendChild(style);
@@ -431,9 +431,25 @@ struct EPUBWebView: NSViewRepresentable {
         function paged() { return d.cfg.layout !== 'scroll'; }
         function columns() { return d.cfg.layout === 'spread' ? 2 : 1; }
         function scroller() { return document.scrollingElement || document.documentElement; }
-        function pageCount() { return Math.max(1, Math.ceil((scroller().scrollWidth - 1) / window.innerWidth)); }
-        function currentPage() { return Math.round(scroller().scrollLeft / window.innerWidth); }
+        function pageCount() { return d.pages; }
+        function currentPage() { return d.page; }
         function scrollRange() { return scroller().scrollHeight - window.innerHeight; }
+
+        // Pages are shown by sliding the column strip with a transform rather than scrolling it:
+        // a scroll position is clamped to the end of the content, which shifted the last pages sideways.
+        function measure() {
+            var body = document.body;
+            if (!body) return;
+            body.style.transform = 'none';
+            d.pages = paged() ? Math.max(1, Math.ceil((scroller().scrollWidth - 1) / window.innerWidth)) : 1;
+        }
+        function show(page) {
+            var body = document.body;
+            if (!body) return;
+            d.page = Math.min(d.pages - 1, Math.max(0, page));
+            body.style.transformOrigin = '0 0';
+            body.style.transform = d.page === 0 ? 'none' : 'translateX(' + (-d.page * window.innerWidth) + 'px)';
+        }
         function fractionNow() {
             if (paged()) return currentPage() / pageCount();
             var range = scrollRange();
@@ -469,13 +485,14 @@ struct EPUBWebView: NSViewRepresentable {
         }
 
         function restore(f) {
-            var s = scroller();
+            measure();
             if (paged()) {
                 var count = pageCount();
-                var page = Math.min(count - 1, Math.max(0, Math.floor(f * count + 0.001)));
-                s.scrollLeft = page * window.innerWidth;
-                s.scrollTop = 0;
+                scroller().scrollLeft = 0;
+                scroller().scrollTop = 0;
+                show(Math.floor(f * count + 0.001));
             } else {
+                d.page = 0;
                 window.scrollTo(0, Math.max(0, scrollRange()) * f);
             }
             d.fraction = fractionNow();
@@ -496,7 +513,7 @@ struct EPUBWebView: NSViewRepresentable {
                 if (!paged()) return true;
                 var page = currentPage() + dir;
                 if (page < 0 || page >= pageCount()) return false;
-                scroller().scrollLeft = page * window.innerWidth;
+                show(page);
                 d.fraction = fractionNow();
                 report();
                 return true;

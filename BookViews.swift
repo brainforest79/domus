@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 /// A cover with title and author underneath, plus read/loan badges.
 struct BookCard: View {
@@ -169,6 +170,8 @@ private struct BookDetailContent: View {
     @State private var showEditor = false
     @State private var showLoan = false
     @State private var confirmDelete = false
+    @State private var showEPUBImporter = false
+    @State private var epubError: String?
 
     var body: some View {
         ScrollView {
@@ -197,6 +200,22 @@ private struct BookDetailContent: View {
         }
         .sheet(isPresented: $showEditor) { BookEditor(book: book) }
         .sheet(isPresented: $showLoan) { LoanSheet(book: book) }
+        .fileImporter(isPresented: $showEPUBImporter, allowedContentTypes: [.epub]) { result in
+            guard case .success(let url) = result else { return }
+            Task {
+                do {
+                    let epub = try await Task.detached(priority: .userInitiated) { try EPUBImport.read(from: url) }.value
+                    book.attach(epub)
+                } catch {
+                    epubError = error.localizedDescription
+                }
+            }
+        }
+        .alert("Couldn't add EPUB", isPresented: Binding(get: { epubError != nil }, set: { if !$0 { epubError = nil } })) {
+            Button("OK") { epubError = nil }
+        } message: {
+            Text(epubError ?? "")
+        }
         .confirmationDialog("Delete “\(book.title)”?", isPresented: $confirmDelete) {
             Button("Delete Book", role: .destructive) {
                 dismiss()
@@ -213,8 +232,13 @@ private struct BookDetailContent: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 44) {
             HStack(alignment: .top, spacing: 64) {
-                EditableCover(book: book, width: 230) { showEditor = true }
-                    .shadow(color: .black.opacity(0.2), radius: 24, x: -6, y: 14)
+                if book.hasEPUB {
+                    // EPUBs show the book itself: closed with its cover, or open on two pages while being read.
+                    EPUBBookDisplay(book: book)
+                } else {
+                    EditableCover(book: book, width: 230) { showEditor = true }
+                        .shadow(color: .black.opacity(0.2), radius: 24, x: -6, y: 14)
+                }
 
                 VStack(alignment: .leading, spacing: 0) {
                     // Hero text sits in the top band.
@@ -317,7 +341,24 @@ private struct BookDetailContent: View {
 
     private var actions: some View {
         FlowLayout(spacing: 10) {
-            if !book.isRead {
+            if book.hasEPUB {
+                NavigationLink(value: ReadRoute(book: book)) {
+                    Label(book.isRead ? "Read Again" : book.epubProgress > 0.005 ? "Continue Reading" : "Start Reading",
+                          systemImage: "book.pages")
+                }
+                .buttonStyle(PillButtonStyle())
+                .contextMenu {
+                    Button("Remove EPUB File", role: .destructive) { book.removeEPUB() }
+                }
+            } else {
+                Button { showEPUBImporter = true } label: {
+                    Label("Attach EPUB…", systemImage: "doc.badge.plus")
+                }
+                .buttonStyle(PillButtonStyle(filled: false))
+            }
+
+            // EPUBs already have the button above (opening the reader starts reading); the book itself closes it.
+            if !book.isRead && !book.hasEPUB {
                 Button {
                     book.setReading(!book.isReading)
                 } label: {

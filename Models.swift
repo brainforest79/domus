@@ -39,6 +39,13 @@ final class Book {
 
     @Attribute(.externalStorage) var coverData: Data?
 
+    /// The book's EPUB file, when one has been attached for reading inside the app.
+    @Attribute(.externalStorage) var epubData: Data?
+    /// Reading position in the EPUB: chapter index, scroll fraction within it, and overall progress (0...1).
+    var epubChapter: Int = 0
+    var epubScroll: Double = 0
+    var epubProgress: Double = 0
+
     var isRead: Bool = false
     /// True while the book is being read right now.
     var isReading: Bool = false
@@ -139,6 +146,58 @@ final class Book {
             fields.contains { $0.localizedStandardContains(word) }
                 || (!digits.isEmpty && digits.contains(BookLookupService.normalize(word)) && word.contains { $0.isNumber })
         }
+    }
+}
+
+/// A collection whose books are chosen automatically by rules. All rules that are set must match.
+@Model
+final class SmartCollection {
+    var name: String = ""
+    /// Matches books by any of these authors. Empty means any author.
+    var authors: [String] = []
+    /// Genres to match. Empty means any genre.
+    var genres: [String] = []
+    /// When true a book needs every listed genre, otherwise any one of them.
+    var requiresAllGenres: Bool = false
+    var yearFrom: Int?
+    var yearTo: Int?
+    var dateCreated: Date = Date.now
+
+    init(name: String = "") {
+        self.name = name
+    }
+
+    func includes(_ book: Book) -> Bool {
+        if !authors.isEmpty {
+            let wanted = Set(authors.map { $0.lowercased() })
+            guard book.authorList.contains(where: { wanted.contains($0.lowercased()) }) else { return false }
+        }
+        if !genres.isEmpty {
+            let owned = Set(book.genres.map { $0.lowercased() })
+            let wanted = genres.map { $0.lowercased() }
+            let ok = requiresAllGenres ? wanted.allSatisfy(owned.contains) : wanted.contains(where: owned.contains)
+            guard ok else { return false }
+        }
+        if yearFrom != nil || yearTo != nil {
+            guard let year = book.publishedYear else { return false }
+            if let yearFrom, year < yearFrom { return false }
+            if let yearTo, year > yearTo { return false }
+        }
+        return true
+    }
+
+    /// Human-readable summary of the rules, e.g. "Tolkien · Fantasy or Adventure · 1990–1999".
+    var ruleSummary: String {
+        var parts = [String]()
+        if !authors.isEmpty { parts.append(authors.joined(separator: ", ")) }
+        if !genres.isEmpty { parts.append(genres.joined(separator: requiresAllGenres ? " and " : " or ")) }
+        switch (yearFrom, yearTo) {
+        case let (from?, to?): parts.append(from == to ? "\(from)" : "\(from)–\(to)")
+        case let (from?, nil): parts.append("from \(from)")
+        case let (nil, to?): parts.append("until \(to)")
+        default: break
+        }
+        return parts.isEmpty ? "All books" : parts.joined(separator: " · ")
     }
 }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 private struct FocusSearchKey: FocusedValueKey {
     typealias Value = () -> Void
@@ -17,6 +18,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     case home = "Home"
     case library = "Library"
     case series = "Series"
+    case collections = "Collections"
     case authors = "Authors"
     case loans = "Loans"
 
@@ -27,6 +29,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .home: "house"
         case .library: "books.vertical"
         case .series: "square.stack"
+        case .collections: "sparkles.rectangle.stack"
         case .authors: "person.2"
         case .loans: "arrow.left.arrow.right"
         }
@@ -37,9 +40,11 @@ private enum ActiveSheet: Identifiable {
     case scan
     case newBook(BookMetadata?)
     case newSeries
+    case newCollection
 
     var id: String {
         switch self {
+        case .newCollection: "newCollection"
         case .scan: "scan"
         case .newBook: "newBook"
         case .newSeries: "newSeries"
@@ -48,7 +53,10 @@ private enum ActiveSheet: Identifiable {
 }
 
 struct ContentView: View {
+    @Environment(\.modelContext) private var context
     @Query(sort: \Book.title) private var books: [Book]
+    @State private var showEPUBImporter = false
+    @State private var epubError: String?
     @Query(sort: \Series.title) private var allSeries: [Series]
 
     @State private var section: AppSection = .home
@@ -75,7 +83,9 @@ struct ContentView: View {
                 .background(Theme.background)
                 .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
                 .navigationDestination(for: Series.self) { SeriesDetailView(series: $0) }
+                .navigationDestination(for: SmartCollection.self) { SmartCollectionDetailView(collection: $0) }
                 .navigationDestination(for: AuthorRoute.self) { AuthorDetailView(name: $0.name) }
+                .navigationDestination(for: ReadRoute.self) { EPUBReaderView(book: $0.book) }
                 }
                 .toolbar { toolbarContent }
             }
@@ -97,6 +107,15 @@ struct ContentView: View {
         .onChange(of: section) {
             path = NavigationPath()
             search = ""
+        }
+        .fileImporter(isPresented: $showEPUBImporter, allowedContentTypes: [.epub], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            Task { await importEPUBs(urls) }
+        }
+        .alert("Couldn't add EPUB", isPresented: Binding(get: { epubError != nil }, set: { if !$0 { epubError = nil } })) {
+            Button("OK") { epubError = nil }
+        } message: {
+            Text(epubError ?? "")
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
@@ -122,8 +141,36 @@ struct ContentView: View {
                 }
             case .newSeries:
                 SeriesEditor(series: nil)
+            case .newCollection:
+                SmartCollectionEditor(collection: nil)
             }
         }
+    }
+
+    /// Creates a book for each chosen EPUB, filled in from the file's own metadata.
+    private func importEPUBs(_ urls: [URL]) async {
+        var failures: [String] = []
+        var added: [Book] = []
+        for url in urls {
+            do {
+                let epub = try await Task.detached(priority: .userInitiated) { try EPUBImport.read(from: url) }.value
+                let book = Book()
+                book.attach(epub)
+                if book.title.isEmpty { book.title = url.deletingPathExtension().lastPathComponent }
+                context.insert(book)
+                added.append(book)
+                Task { await AuthorStore.ensureAuthors(for: book, in: context) }
+            } catch {
+                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        if let first = added.first {
+            section = .library
+            path = NavigationPath()
+            search = ""
+            if added.count == 1 { path.append(first) }
+        }
+        if !failures.isEmpty { epubError = failures.joined(separator: "\n") }
     }
 
     /// Always-visible search field above the content; searches the whole library.
@@ -159,6 +206,7 @@ struct ContentView: View {
         case .home: HomeView(onScan: { sheet = .scan }, onAdd: { sheet = .newBook(nil) })
         case .library: LibraryView()
         case .series: SeriesListView()
+        case .collections: SmartCollectionsView()
         case .authors: AuthorsView()
         case .loans: LoansView()
         }
@@ -182,7 +230,10 @@ struct ContentView: View {
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("Add Book Manually…", systemImage: "square.and.pencil") { sheet = .newBook(nil) }
                     .keyboardShortcut("n")
+                Button("Add EPUB…", systemImage: "doc.badge.plus") { showEPUBImporter = true }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("New Series…", systemImage: "books.vertical") { sheet = .newSeries }
+                Button("New Smart Collection…", systemImage: "sparkles.rectangle.stack") { sheet = .newCollection }
             } label: {
                 Label("Add", systemImage: "plus")
             }
@@ -302,5 +353,5 @@ struct SearchResultsView: View {
 
 #Preview {
     ContentView()
-        .modelContainer(for: [Book.self, Series.self, Author.self], inMemory: true)
+        .modelContainer(for: [Book.self, Series.self, Author.self, SmartCollection.self], inMemory: true)
 }

@@ -16,18 +16,21 @@ struct EPUBBookDisplay: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            NavigationLink(value: ReadRoute(book: book)) {
+            // Clicking the book opens or closes it; opening it marks the book as being read.
+            Button { book.setReading(!book.isReading) } label: {
                 OpenBook(book: book, excerpt: excerpt, progress: progress)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(book.isReading ? "Continue reading \(book.title)" : "Read \(book.title)")
+            .help(book.isReading ? "Close the book" : "Open the book")
+            .accessibilityLabel(book.isReading ? "Close \(book.title)" : "Open \(book.title)")
 
             if book.isReading, let text = progressText {
                 VStack(alignment: .leading, spacing: 6) {
                     text.font(.system(size: 13))
                     ProgressView(value: book.epubProgress).tint(Theme.accent)
                 }
-                .frame(width: 230)
+                .frame(width: OpenBook.pageWidth * 2)
                 .transition(.opacity)
             }
         }
@@ -68,19 +71,22 @@ private struct OpenBook: View, Animatable {
         set { progress = newValue }
     }
 
-    private static let paper = Color(red: 0.99, green: 0.97, blue: 0.92)
+    /// Same as the cover's usual width, so the closed book is unchanged and only the open spread is wider.
+    static let pageWidth: CGFloat = 230
 
     var body: some View {
-        // Pages shrink a little as the book opens so the spread fits beside the title.
-        let width = 230 - 46 * progress
+        // The page size is the same open or closed, so the book keeps its height; the open spread sets it.
+        let width = Self.pageWidth
         let height = width * 1.5
 
         ZStack(alignment: .topLeading) {
             // Stack of page edges under the open spread.
+            // It only extends as far left as the turning cover has reached.
+            let left = width + width * min(0, cos(progress * .pi))
             RoundedRectangle(cornerRadius: 4)
                 .fill(Color(red: 0.9, green: 0.88, blue: 0.83))
-                .frame(width: width * 2 + 8, height: height + 6)
-                .offset(x: -4, y: 5)
+                .frame(width: width * 2 - left + 8, height: height + 6)
+                .offset(x: left - 4, y: 5)
                 .opacity(min(1, progress * 3))
 
             // Right-hand page, revealed as the cover lifts.
@@ -98,7 +104,7 @@ private struct OpenBook: View, Animatable {
                 Color.black.opacity(0.25 * sin(progress * .pi))
             }
             .frame(width: width, height: height)
-            .rotation3DEffect(.degrees(-180 * progress), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.4)
+            .rotation3DEffect(.degrees(-180 * progress), axis: (x: 0, y: 1, z: 0), anchor: .leading, perspective: 0.25)
             .offset(x: width)
         }
         .frame(width: width * 2, height: height, alignment: .topLeading)
@@ -109,6 +115,18 @@ private struct OpenBook: View, Animatable {
     }
 }
 
+#Preview("Opening") {
+    let book = Book(title: "Frankenstein")
+    let text = String(repeating: "It was on a dreary night of November that I beheld the accomplishment of my toils. ", count: 30)
+    return HStack(alignment: .top, spacing: 30) {
+        ForEach([0.0, 0.3, 0.7, 1.0], id: \.self) { value in
+            OpenBook(book: book, excerpt: text, progress: value)
+        }
+    }
+    .padding(40)
+    .background(Theme.panel)
+}
+
 /// One page of printed text. The right page continues the left page's text where it leaves off.
 private struct TextPage: View {
     let excerpt: String
@@ -117,9 +135,9 @@ private struct TextPage: View {
     let isRight: Bool
 
     // Type metrics are fixed so the text doesn't reflow while the book is opening.
-    private let textWidth: CGFloat = 138
-    private let top: CGFloat = 26
-    private let bottom: CGFloat = 22
+    private let textWidth: CGFloat = 172
+    private let top: CGFloat = 32
+    private let bottom: CGFloat = 27
 
     var body: some View {
         let area = height - top - bottom
@@ -127,8 +145,8 @@ private struct TextPage: View {
             Color(red: 0.99, green: 0.97, blue: 0.92)
 
             Text(excerpt)
-                .font(.system(size: 8.8, design: .serif))
-                .lineSpacing(2)
+                .font(.system(size: 11, design: .serif))
+                .lineSpacing(2.5)
                 .foregroundStyle(Theme.ink.opacity(0.85))
                 .frame(width: textWidth, alignment: .topLeading)
                 .fixedSize(horizontal: false, vertical: true)

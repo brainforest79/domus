@@ -220,6 +220,63 @@ nonisolated struct EPUBPackage: Sendable {
         return package
     }
 
+    /// A passage of real book text starting near the given reading position, for previews.
+    /// Skips over near-empty chapters (cover, title page) so there is something to show.
+    static func excerpt(from data: Data, chapter: Int, fraction: Double, limit: Int = 1100) throws -> String {
+        let archive = try ZipArchive(data: data)
+        let package = try parse(archive)
+        var index = min(max(chapter, 0), package.spine.count - 1)
+        var start = fraction
+        for _ in 0..<8 where index < package.spine.count {
+            let html = String(decoding: try archive.read(package.spine[index]), as: UTF8.self)
+            let text = paragraphs(fromHTML: html)
+            if text.count > 400 || index == package.spine.count - 1 {
+                var offset = text.index(text.startIndex, offsetBy: Int(Double(text.count) * min(max(start, 0), 0.95)))
+                // Begin at a paragraph boundary so the passage doesn't open mid-sentence.
+                if offset > text.startIndex, let boundary = text[offset...].range(of: "\n\n") { offset = boundary.upperBound }
+                return String(text[offset...].prefix(limit)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            index += 1
+            start = 0
+        }
+        return ""
+    }
+
+    /// Plain text of an XHTML chapter with paragraphs separated by blank lines.
+    private static func paragraphs(fromHTML html: String) -> String {
+        var text = html
+        for pattern in ["<head[\\s\\S]*?</head>", "<script[\\s\\S]*?</script>", "<style[\\s\\S]*?</style>"] {
+            text = text.replacingOccurrences(of: pattern, with: " ", options: [.regularExpression, .caseInsensitive])
+        }
+        text = text.replacingOccurrences(of: "</(p|div|h[1-6]|li|blockquote|tr)>|<br\\s*/?>", with: "\n\n", options: [.regularExpression, .caseInsensitive])
+        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        text = decodeEntities(text)
+        let blocks = text.components(separatedBy: "\n\n").map {
+            $0.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        }
+        return blocks.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
+        var result = text
+        let named = ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'", "&nbsp;": " ",
+                     "&rsquo;": "’", "&lsquo;": "‘", "&rdquo;": "”", "&ldquo;": "“", "&mdash;": "—", "&ndash;": "–", "&hellip;": "…"]
+        for (entity, value) in named { result = result.replacingOccurrences(of: entity, with: value) }
+        guard let regex = try? NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);") else { return result }
+        let source = result as NSString
+        var output = ""
+        var cursor = 0
+        for match in regex.matches(in: result, range: NSRange(location: 0, length: source.length)) {
+            output += source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            let isHex = source.substring(with: match.range(at: 1)) == "x"
+            if let code = UInt32(source.substring(with: match.range(at: 2)), radix: isHex ? 16 : 10), let scalar = Unicode.Scalar(code) {
+                output.unicodeScalars.append(scalar)
+            }
+            cursor = match.range.location + match.range.length
+        }
+        return output + source.substring(from: cursor)
+    }
+
     /// Strips markup from descriptions, which EPUBs often store as HTML.
     private static func plainText(_ html: String) -> String {
         html.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)

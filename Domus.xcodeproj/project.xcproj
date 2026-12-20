@@ -24,6 +24,10 @@
     { "path": "AuthorLookup.swift", "target-membership": [ "Domus/compile-sources" ] },
     { "path": "AuthorViews.swift", "target-membership": [ "Domus/compile-sources" ] },
     { "path": "BookArrival.swift", "target-membership": [ "Domus/compile-sources" ] },
+    { "path": "SmartCollectionViews.swift", "target-membership": [ "Domus/compile-sources" ] },
+    { "path": "EPUBSupport.swift", "target-membership": [ "Domus/compile-sources" ] },
+    { "path": "EPUBReaderView.swift", "target-membership": [ "Domus/compile-sources" ] },
+    { "path": "EPUBOpenBook.swift", "target-membership": [ "Domus/compile-sources" ] },
     {
       "kind": "group",
       "name": "Products",
@@ -46,7 +50,7 @@
       "build-settings": {
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
-        "DEVELOPMENT_TEAM": "3974T3MGRK",
+        "DEVELOPMENT_TEAM": "ULPHR2RCA7",
         "ENABLE_APP_SANDBOX": "YES",
         "ENABLE_INCOMING_NETWORK_CONNECTIONS": "NO",
         "ENABLE_OUTGOING_NETWORK_CONNECTIONS": "YES",
@@ -76,7 +80,7 @@
         "LD_RUNPATH_SEARCH_PATHS": "@executable_path/Frameworks",
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "MARKETING_VERSION": "1.0",
-        "PRODUCT_BUNDLE_IDENTIFIER": "devplaceholder.$(PROJECT_UNIQUE_VALUE:identifier).$(PRODUCT_NAME:rfc1034identifier)",
+        "PRODUCT_BUNDLE_IDENTIFIER[sdk=*]": "devplaceholder.EYJXPHBU.BOOKS",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "REGISTER_APP_GROUPS": "YES",
         "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
