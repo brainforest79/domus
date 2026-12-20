@@ -46,6 +46,9 @@ final class Book {
     var epubScroll: Double = 0
     var epubProgress: Double = 0
 
+    /// True for a book that is wanted but not owned yet. It shows on the shelf with a distinct look.
+    var isWishlist: Bool = false
+
     var isRead: Bool = false
     /// True while the book is being read right now.
     var isReading: Bool = false
@@ -115,6 +118,12 @@ final class Book {
             return "\(series.title) #\(text)"
         }
         return series.title
+    }
+
+    /// Moves a wishlist book onto the shelf as an owned book.
+    func markOwned() {
+        isWishlist = false
+        dateAdded = Date.now
     }
 
     func setRead(_ value: Bool) {

@@ -97,6 +97,49 @@ struct AuthorDetailView: View {
         }
     }
 
+    /// One group of the author's books: a series in reading order, or the books outside any series.
+    private struct Shelf: Identifiable {
+        let id: String
+        let title: String
+        let books: [Book]
+    }
+
+    /// Books grouped per series (alphabetical), each in series order so book 1 comes first;
+    /// books that belong to no series come last.
+    private var shelves: [Shelf] {
+        let inSeries = authorBooks.filter { $0.series != nil }
+        let standalone = authorBooks.filter { $0.series == nil }
+
+        var groups: [String: [Book]] = [:]
+        var titles: [String: String] = [:]
+        for book in inSeries {
+            guard let series = book.series else { continue }
+            let key = series.title.lowercased()
+            groups[key, default: []].append(book)
+            titles[key] = series.title
+        }
+
+        var result: [Shelf] = groups.keys
+            .sorted { (titles[$0] ?? "").localizedStandardCompare(titles[$1] ?? "") == .orderedAscending }
+            .map { key in
+                Shelf(id: key, title: titles[key] ?? key, books: (groups[key] ?? []).sorted(by: Self.seriesOrder))
+            }
+        if !standalone.isEmpty {
+            let title = result.isEmpty ? "Books" : "Standalone"
+            result.append(Shelf(id: "\u{0}standalone", title: title, books: standalone))
+        }
+        return result
+    }
+
+    private static func seriesOrder(_ a: Book, _ b: Book) -> Bool {
+        switch (a.seriesPosition, b.seriesPosition) {
+        case let (x?, y?): x != y ? x < y : a.title < b.title
+        case (_?, nil): true
+        case (nil, _?): false
+        case (nil, nil): a.title < b.title
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 36) {
@@ -131,9 +174,19 @@ struct AuthorDetailView: View {
                     .frame(maxWidth: 620, alignment: .leading)
                 }
 
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 30) {
                     Text(authorBooks.count == 1 ? "1 book" : "\(authorBooks.count) books").font(Theme.serif(22))
-                    BookGrid(books: authorBooks)
+                    ForEach(shelves) { shelf in
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Text(shelf.title).font(Theme.serif(18, weight: .semibold))
+                                Text(shelf.books.count == 1 ? "1 book" : "\(shelf.books.count) books")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.secondary)
+                            }
+                            BookGrid(books: shelf.books)
+                        }
+                    }
                 }
             }
             .padding(40)

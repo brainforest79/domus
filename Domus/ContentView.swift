@@ -21,6 +21,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     case collections = "Collections"
     case authors = "Authors"
     case loans = "Loans"
+    case stats = "Stats"
 
     var id: String { rawValue }
 
@@ -32,6 +33,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .collections: "sparkles.rectangle.stack"
         case .authors: "person.2"
         case .loans: "arrow.left.arrow.right"
+        case .stats: "chart.bar"
         }
     }
 }
@@ -39,6 +41,7 @@ enum AppSection: String, CaseIterable, Identifiable {
 private enum ActiveSheet: Identifiable {
     case scan
     case newBook(BookMetadata?)
+    case newWishlistBook
     case newSeries
     case newCollection
 
@@ -47,6 +50,7 @@ private enum ActiveSheet: Identifiable {
         case .newCollection: "newCollection"
         case .scan: "scan"
         case .newBook: "newBook"
+        case .newWishlistBook: "newWishlistBook"
         case .newSeries: "newSeries"
         }
     }
@@ -139,6 +143,13 @@ struct ContentView: View {
                     search = ""
                     arrival.start(newBook)
                 }
+            case .newWishlistBook:
+                BookEditor(wishlist: true) { _ in
+                    // Wishlist books live in the library, under the Wishlist filter.
+                    section = .library
+                    path = NavigationPath()
+                    search = ""
+                }
             case .newSeries:
                 SeriesEditor(series: nil)
             case .newCollection:
@@ -209,6 +220,7 @@ struct ContentView: View {
         case .collections: SmartCollectionsView()
         case .authors: AuthorsView()
         case .loans: LoansView()
+        case .stats: StatsView()
         }
     }
 
@@ -230,6 +242,7 @@ struct ContentView: View {
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("Add Book Manually…", systemImage: "square.and.pencil") { sheet = .newBook(nil) }
                     .keyboardShortcut("n")
+                Button("Add to Wishlist…", systemImage: "heart") { sheet = .newWishlistBook }
                 Button("Add EPUB…", systemImage: "doc.badge.plus") { showEPUBImporter = true }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("New Series…", systemImage: "books.vertical") { sheet = .newSeries }

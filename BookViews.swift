@@ -30,6 +30,7 @@ struct BookCard: View {
 
     private var badges: some View {
         VStack(spacing: 4) {
+            if book.isWishlist { badge("heart.fill", Color.purple) }
             if book.isReading { badge("book.fill", .orange) }
             if book.isDNF { badge("xmark", .gray) }
             if book.isRead { badge("checkmark", .green) }
@@ -54,33 +55,70 @@ struct BookGrid: View {
     /// When set, a dashed "add" tile is shown after the books and calls this when clicked.
     var onAdd: (() -> Void)?
     var addLabel = "Add book"
-    @Environment(\.modelContext) private var context
+    /// Cover width; smaller values give a denser grid.
+    var coverWidth: CGFloat = 150
     @State private var finishedBook: Book?
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 190), spacing: 28, alignment: .top)], alignment: .leading, spacing: 34) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: coverWidth, maximum: coverWidth + 40), spacing: coverWidth < 120 ? 20 : 28, alignment: .top)], alignment: .leading, spacing: coverWidth < 120 ? 24 : 34) {
             ForEach(books) { book in
                 NavigationLink(value: book) {
-                    BookCard(book: book)
+                    BookCard(book: book, width: coverWidth)
                 }
                 .buttonStyle(.plain)
-                .contextMenu {
-                    Button(book.isReading ? "Stop Reading" : "Start Reading") { book.setReading(!book.isReading) }
-                    Button(book.isRead ? "Mark as Unread" : "Mark as Read") {
-                        book.setRead(!book.isRead)
-                        if book.isRead { finishedBook = book }
-                    }
-                    Button(book.isDNF ? "Remove DNF" : "Did Not Finish") { book.setDNF(!book.isDNF) }
-                    Divider()
-                    Button("Delete", role: .destructive) { context.delete(book) }
-                }
+                .modifier(BookContextMenu(book: book, finishedBook: $finishedBook))
             }
             if let onAdd {
-                Button(action: onAdd) { AddBookTile(label: addLabel) }
+                Button(action: onAdd) { AddBookTile(label: addLabel, width: coverWidth) }
                     .buttonStyle(.plain)
             }
         }
         .sheet(item: $finishedBook) { FinishedBookSheet(book: $0) }
+    }
+}
+
+/// "Finished in [month] [year]" pickers that edit a book's finish date, so books read in the past
+/// can be backdated. Only the month and year are chosen; the date is stored as the 1st of that month.
+struct FinishedDatePicker: View {
+    @Bindable var book: Book
+    private let calendar = Calendar.current
+
+    private var now: Date { .now }
+    private var currentYear: Int { calendar.component(.year, from: now) }
+    private var currentMonth: Int { calendar.component(.month, from: now) }
+
+    private var year: Int { calendar.component(.year, from: book.dateRead ?? now) }
+    private var month: Int { calendar.component(.month, from: book.dateRead ?? now) }
+
+    /// Months that can be picked for a year (none in the future).
+    private func months(in year: Int) -> [Int] {
+        Array(1...(year == currentYear ? currentMonth : 12))
+    }
+
+    private func set(year: Int, month: Int) {
+        // Moving to the current year can leave the month in the future; clamp it.
+        let month = min(month, year == currentYear ? currentMonth : 12)
+        var parts = DateComponents()
+        parts.year = year
+        parts.month = month
+        parts.day = 1
+        book.dateRead = calendar.date(from: parts)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Finished in").font(.system(size: 13)).foregroundStyle(Theme.secondary)
+            Picker("Month", selection: Binding(get: { month }, set: { set(year: year, month: $0) })) {
+                ForEach(months(in: year), id: \.self) { Text(calendar.monthSymbols[$0 - 1]).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            Picker("Year", selection: Binding(get: { year }, set: { set(year: $0, month: month) })) {
+                ForEach((1950...currentYear).reversed(), id: \.self) { Text(String($0)).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
     }
 }
 
@@ -102,6 +140,8 @@ struct FinishedBookSheet: View {
                     Text(book.authorsText).font(.system(size: 13)).foregroundStyle(Theme.secondary)
                 }
             }
+
+            FinishedDatePicker(book: book)
 
             HStack(spacing: 6) {
                 ForEach(1...5, id: \.self) { star in
@@ -173,7 +213,7 @@ struct AddBookTile: View {
 }
 
 enum ReadFilter: String, CaseIterable, Identifiable {
-    case all = "All", reading = "Reading", unread = "Unread", read = "Read", dnf = "DNF"
+    case all = "All", reading = "Reading", unread = "Unread", read = "Read", dnf = "DNF", wishlist = "Wishlist"
     var id: String { rawValue }
 }
 
@@ -187,6 +227,10 @@ struct LibraryView: View {
     @State private var filter: ReadFilter = .all
     @State private var sort: BookSort = .title
     @State private var selectedGenres: Set<String> = []
+    /// Remembered between launches; covers is the default.
+    @AppStorage("libraryLayout") private var layoutRaw = LibraryLayout.covers.rawValue
+
+    private var layout: LibraryLayout { LibraryLayout(rawValue: layoutRaw) ?? .covers }
 
     /// Every genre in the library, sorted alphabetically (case-insensitive, deduplicated).
     private var allGenres: [String] {
@@ -206,7 +250,8 @@ struct LibraryView: View {
             case .reading: $0.isReading
             case .read: $0.isRead
             case .dnf: $0.isDNF
-            case .unread: !$0.isRead && !$0.isReading && !$0.isDNF
+            case .unread: !$0.isRead && !$0.isReading && !$0.isDNF && !$0.isWishlist
+            case .wishlist: $0.isWishlist
             }
         }
         return sortedGrouped(filtered)
@@ -274,11 +319,22 @@ struct LibraryView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 340)
+                        .frame(width: 400)
                         Picker("Sort", selection: $sort) {
                             ForEach(BookSort.allCases) { Text($0.rawValue).tag($0) }
                         }
                         .frame(width: 190)
+                        Picker("Layout", selection: $layoutRaw) {
+                            ForEach(LibraryLayout.allCases) { option in
+                                Label(option.rawValue, systemImage: option.symbol)
+                                    .labelStyle(.iconOnly)
+                                    .help(option.rawValue)
+                                    .tag(option.rawValue)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 140)
                     }
                     .fixedSize()
                 }
@@ -308,7 +364,7 @@ struct LibraryView: View {
                 if books.isEmpty {
                     EmptyLibraryView()
                 } else {
-                    BookGrid(books: visibleBooks)
+                    BookLayoutView(books: visibleBooks, layout: layout)
                 }
             }
             .padding(40)
@@ -484,7 +540,7 @@ private struct BookDetailContent: View {
                         detail("Added", book.dateAdded.formatted(date: .abbreviated, time: .omitted))
                         if book.isReading, let started = book.dateStarted { detail("Started", started.formatted(date: .abbreviated, time: .omitted)) }
                 if book.isDNF, let dnf = book.dateDNF { detail("Stopped", dnf.formatted(date: .abbreviated, time: .omitted)) }
-                if let dateRead = book.dateRead { detail("Finished", dateRead.formatted(date: .abbreviated, time: .omitted)) }
+                if let dateRead = book.dateRead { detail("Finished", dateRead.formatted(.dateTime.month(.wide).year())) }
                     }
                     .frame(width: 240, alignment: .leading)
                 }
@@ -521,6 +577,15 @@ private struct BookDetailContent: View {
 
     private var actions: some View {
         FlowLayout(spacing: 10) {
+            if book.isWishlist {
+                Button {
+                    book.markOwned()
+                } label: {
+                    Label("I Own This Now", systemImage: "checkmark.seal")
+                }
+                .buttonStyle(PillButtonStyle())
+            }
+            if !book.isWishlist {
             if book.hasEPUB {
                 NavigationLink(value: ReadRoute(book: book)) {
                     Label(book.isRead ? "Read Again" : book.epubProgress > 0.005 ? "Continue Reading" : "Start Reading",
@@ -567,6 +632,7 @@ private struct BookDetailContent: View {
                 Label(book.isOnLoan ? "Loan Details" : "Loan…", systemImage: "arrow.left.arrow.right")
             }
             .buttonStyle(PillButtonStyle(filled: false))
+            }
 
             ShareLink(item: shareText) {
                 Image(systemName: "square.and.arrow.up")
@@ -600,6 +666,7 @@ private struct BookDetailContent: View {
                     Text("\(book.rating) / 5").font(.system(size: 12)).foregroundStyle(Theme.secondary)
                 }
             }
+            FinishedDatePicker(book: book)
             TextEditor(text: $book.review)
                 .font(.system(size: 13))
                 .scrollContentBackground(.hidden)

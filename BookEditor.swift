@@ -32,6 +32,8 @@ struct BookEditor: View {
     @State private var seriesNumbers: [Double] = []
     @State private var coverData: Data?
     @State private var coverURL: URL?
+    /// A book that is wanted but not owned yet.
+    @State private var isWishlist = false
 
     @State private var isLookingUp = false
     @State private var isFetchingCover = false
@@ -41,10 +43,11 @@ struct BookEditor: View {
     @State private var showImporter = false
     @State private var showCoverScanner = false
 
-    init(book: Book? = nil, prefill: BookMetadata? = nil, series: Series? = nil, nextSeriesNumber: Double? = nil, onSaved: ((Book) -> Void)? = nil) {
+    init(book: Book? = nil, prefill: BookMetadata? = nil, series: Series? = nil, nextSeriesNumber: Double? = nil, wishlist: Bool = false, onSaved: ((Book) -> Void)? = nil) {
         self.book = book
         self.onSaved = onSaved
         shouldFetchCover = book == nil && prefill != nil
+        _isWishlist = State(initialValue: book?.isWishlist ?? wishlist)
         if let book {
             _title = State(initialValue: book.title)
             _authors = State(initialValue: book.authorsText)
@@ -100,7 +103,7 @@ struct BookEditor: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(book == nil ? "Add Book" : "Save", action: save)
+                Button(book == nil ? (isWishlist ? "Add to Wishlist" : "Add Book") : "Save", action: save)
                     .buttonStyle(PillButtonStyle())
                     .keyboardShortcut(.defaultAction)
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -198,6 +201,7 @@ struct BookEditor: View {
     private var bookSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader("Book")
+            Toggle("Wishlist: I don't own this book yet", isOn: $isWishlist)
             Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 14) {
                 GridRow {
                     labeled("Title") { TextField("Title", text: $title, prompt: Text("Title")) }
@@ -463,6 +467,8 @@ struct BookEditor: View {
         target.publishedYear = year
         target.pageCount = pageCount
         target.coverData = coverData
+        // Getting a wishlist book through the editor counts as acquiring it.
+        if target.isWishlist && !isWishlist { target.markOwned() } else { target.isWishlist = isWishlist }
         commitGenres()
         target.genres = genres
 

@@ -120,7 +120,16 @@ struct CoverView: View {
         }
         .frame(width: width, height: width * 1.5)
         .clipShape(RoundedRectangle(cornerRadius: 3))
-        .shadow(color: .black.opacity(0.25), radius: width / 16, x: 0, y: width / 22)
+        // Wishlist books (not owned yet) are faded with a dashed outline and no shadow.
+        .saturation(book.isWishlist ? 0.25 : 1)
+        .opacity(book.isWishlist ? 0.6 : 1)
+        .overlay {
+            if book.isWishlist {
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Theme.ink.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+            }
+        }
+        .shadow(color: .black.opacity(book.isWishlist ? 0 : 0.25), radius: width / 16, x: 0, y: width / 22)
     }
 
     private var placeholder: some View {
