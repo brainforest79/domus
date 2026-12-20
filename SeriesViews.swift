@@ -1,9 +1,68 @@
 import SwiftUI
 import SwiftData
 
+extension Series {
+    /// Genres on any book in the series, in series order, ignoring case.
+    var allGenres: [String] {
+        var seen = Set<String>()
+        return sortedBooks.flatMap(\.genres).filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    /// Average star rating over the rated books, or nil when none are rated.
+    var averageRating: Double? {
+        let rated = books.map(\.rating).filter { $0 > 0 }
+        guard !rated.isEmpty else { return nil }
+        return Double(rated.reduce(0, +)) / Double(rated.count)
+    }
+}
+
+enum SeriesSort: String, CaseIterable, Identifiable {
+    case title = "Title", genre = "Genre", rating = "Rating"
+    var id: String { rawValue }
+}
+
 struct SeriesListView: View {
     @Query(sort: \Series.title) private var allSeries: [Series]
     @State private var showNew = false
+    @State private var sort: SeriesSort = .title
+    @State private var selectedGenres: Set<String> = []
+    /// Minimum average rating; 0 means no rating filter.
+    @State private var minRating = 0
+
+    private var libraryGenres: [String] {
+        var seen = Set<String>()
+        return allSeries.flatMap(\.allGenres)
+            .filter { seen.insert($0.lowercased()).inserted }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var visibleSeries: [Series] {
+        let wanted = Set(selectedGenres.map { $0.lowercased() })
+        let filtered = allSeries.filter { series in
+            if !wanted.isEmpty, !series.allGenres.contains(where: { wanted.contains($0.lowercased()) }) { return false }
+            if minRating > 0 { return (series.averageRating ?? 0) >= Double(minRating) }
+            return true
+        }
+        func byTitle(_ a: Series, _ b: Series) -> Bool { a.title.localizedStandardCompare(b.title) == .orderedAscending }
+        switch sort {
+        case .title:
+            return filtered.sorted(by: byTitle)
+        case .genre:
+            // Series without genres go last.
+            return filtered.sorted { a, b in
+                let ga = a.allGenres.first ?? "", gb = b.allGenres.first ?? ""
+                if ga.isEmpty != gb.isEmpty { return gb.isEmpty }
+                let order = ga.localizedStandardCompare(gb)
+                return order == .orderedSame ? byTitle(a, b) : order == .orderedAscending
+            }
+        case .rating:
+            // Best rated first; unrated series go last.
+            return filtered.sorted { a, b in
+                let ra = a.averageRating ?? -1, rb = b.averageRating ?? -1
+                return ra == rb ? byTitle(a, b) : ra > rb
+            }
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -11,19 +70,56 @@ struct SeriesListView: View {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Series").font(Theme.serif(38))
-                        Text("\(allSeries.count) series").foregroundStyle(Theme.secondary)
+                        Text("\(visibleSeries.count) of \(allSeries.count) series").foregroundStyle(Theme.secondary)
                     }
                     Spacer()
-                    Button { showNew = true } label: { Label("New Series", systemImage: "plus") }
-                        .buttonStyle(PillButtonStyle())
+                    HStack(spacing: 16) {
+                        Picker("Rating", selection: $minRating) {
+                            Text("Any rating").tag(0)
+                            ForEach(1...5, id: \.self) { Text("\($0)+ stars").tag($0) }
+                        }
+                        .frame(width: 170)
+                        Picker("Sort", selection: $sort) {
+                            ForEach(SeriesSort.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .frame(width: 160)
+                        Button { showNew = true } label: { Label("New Series", systemImage: "plus") }
+                            .buttonStyle(PillButtonStyle())
+                    }
+                    .fixedSize()
                 }
 
-                if allSeries.isEmpty {
+                if !libraryGenres.isEmpty {
+                    FlowLayout(spacing: 8) {
+                        ForEach(libraryGenres, id: \.self) { genre in
+                            let selected = selectedGenres.contains(genre)
+                            Button {
+                                if selected { selectedGenres.remove(genre) } else { selectedGenres.insert(genre) }
+                            } label: {
+                                GenreChip(text: genre, isSelected: selected)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                        if !selectedGenres.isEmpty {
+                            Button("Clear") { selectedGenres.removeAll() }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.accent)
+                                .padding(.horizontal, 6)
+                        }
+                    }
+                }
+
+                if !allSeries.isEmpty && visibleSeries.isEmpty {
+                    ContentUnavailableView("No matching series", systemImage: "line.3.horizontal.decrease.circle", description: Text("Try removing a genre or lowering the rating filter."))
+                        .frame(maxWidth: .infinity, minHeight: 300)
+                } else if allSeries.isEmpty {
                     ContentUnavailableView("No series yet", systemImage: "books.vertical", description: Text("Group books into a series like “A Song of Ice and Fire”."))
                         .frame(maxWidth: .infinity, minHeight: 300)
                 } else {
                     LazyVStack(spacing: 14) {
-                        ForEach(allSeries) { series in
+                        ForEach(visibleSeries) { series in
                             NavigationLink(value: series) { SeriesRow(series: series) }
                                 .buttonStyle(.plain)
                         }
@@ -76,6 +172,12 @@ struct SeriesRow: View {
                 }
             }
             Spacer()
+            if let average = series.averageRating {
+                Label(average.formatted(.number.precision(.fractionLength(1))), systemImage: "star.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .padding(.trailing, 10)
+            }
             let readCount = series.books.filter(\.isRead).count
             Text("\(readCount) / \(series.books.count) read")
                 .font(.system(size: 12))
@@ -305,7 +407,7 @@ struct SeriesEditor: View {
                 Button(series == nil ? "Create Series" : "Save", action: save)
                     .buttonStyle(PillButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding()
         }
@@ -335,7 +437,7 @@ struct SeriesEditor: View {
     private func save() {
         let target = series ?? Series()
         if series == nil { context.insert(target) }
-        target.title = title.trimmingCharacters(in: .whitespaces)
+        target.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
 
         for book in books {
             let id = book.persistentModelID

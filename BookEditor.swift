@@ -14,6 +14,9 @@ struct BookEditor: View {
     private let shouldFetchCover: Bool
     /// Called with the newly created book (not when editing an existing one).
     private let onSaved: ((Book) -> Void)?
+    /// Set when the editor was opened from a series page, so the book joins that series.
+    private var startSeries: Series?
+    private var startNumber: Double?
 
     @State private var title = ""
     @State private var authors = ""
@@ -68,6 +71,8 @@ struct BookEditor: View {
         }
         // Adding from within a series: start with the series (and its authors) filled in.
         if book == nil, let series {
+            startSeries = series
+            startNumber = nextSeriesNumber
             _seriesTitle = State(initialValue: series.title)
             _seriesNumbers = State(initialValue: nextSeriesNumber.map { [$0] } ?? [])
             if prefill == nil { _authors = State(initialValue: series.authorsSummary) }
@@ -98,7 +103,7 @@ struct BookEditor: View {
                 Button(book == nil ? "Add Book" : "Save", action: save)
                     .buttonStyle(PillButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding()
         }
@@ -124,6 +129,15 @@ struct BookEditor: View {
                 coverData = normalized
             } else {
                 statusMessage = "That file couldn't be read as an image."
+            }
+        }
+        .onAppear {
+            // Safety net: make sure a book added from a series page starts out in that series,
+            // even if the initial state was lost (e.g. for a series with no books yet).
+            if book == nil, let startSeries, seriesTitle.isEmpty {
+                seriesTitle = startSeries.title
+                if seriesNumbers.isEmpty, let startNumber { seriesNumbers = [startNumber] }
+                if authors.isEmpty { authors = startSeries.authorsSummary }
             }
         }
         .task {
@@ -282,7 +296,7 @@ struct BookEditor: View {
                     }
                     .frame(maxWidth: 260)
                 Button("Add", action: commitGenres)
-                    .disabled(newGenre.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(newGenre.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if !suggestedGenres.isEmpty {
                     Menu("Existing") {
                         ForEach(suggestedGenres, id: \.self) { genre in
@@ -440,8 +454,8 @@ struct BookEditor: View {
         let target = book ?? Book()
         if book == nil { context.insert(target) }
 
-        target.title = title.trimmingCharacters(in: .whitespaces)
-        target.authorsText = authors.trimmingCharacters(in: .whitespaces)
+        target.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        target.authorsText = authors.trimmingCharacters(in: .whitespacesAndNewlines)
         target.isbn = BookLookupService.normalize(isbn)
         target.publisher = publisher
         target.language = language
@@ -452,12 +466,12 @@ struct BookEditor: View {
         commitGenres()
         target.genres = genres
 
-        let seriesName = seriesTitle.trimmingCharacters(in: .whitespaces)
+        let seriesName = seriesTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if seriesName.isEmpty {
             target.series = nil
             target.seriesPositions = []
         } else {
-            let existing = allSeries.first { $0.title.caseInsensitiveCompare(seriesName) == .orderedSame }
+            let existing = allSeries.first { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(seriesName) == .orderedSame }
             let series = existing ?? Series(title: seriesName)
             if existing == nil { context.insert(series) }
             target.series = series

@@ -203,7 +203,7 @@ struct SmartCollectionEditor: View {
                 Button(collection == nil ? "Create Collection" : "Save", action: save)
                     .buttonStyle(PillButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding()
         }
@@ -232,7 +232,7 @@ struct SmartCollectionEditor: View {
     }
 
     private func apply(to target: SmartCollection) {
-        target.name = name.trimmingCharacters(in: .whitespaces)
+        target.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         target.authors = authors
         target.genres = genres
         target.requiresAllGenres = requiresAllGenres

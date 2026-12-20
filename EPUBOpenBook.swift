@@ -166,6 +166,25 @@ private struct TextPage: View {
                 .padding(.leading, (width - textWidth) / 2)
                 .padding(.top, top)
 
+            // Ornamental corners on the outer edge of the left page, like an illustrated edition.
+            if !isRight {
+                let size: CGFloat = 68
+                let ink = Color(red: 0.16, green: 0.47, blue: 0.55).opacity(0.95)
+                Image("ornament_corner_1")
+                    .renderingMode(.template)
+                    .resizable()
+                    .frame(width: size, height: size)
+                    .foregroundStyle(ink)
+                    .offset(x: 4, y: 4)
+                Image("ornament_corner_1")
+                    .renderingMode(.template)
+                    .resizable()
+                    .frame(width: size, height: size)
+                    .foregroundStyle(ink)
+                    .scaleEffect(y: -1)  // the same corner flipped to sit at the bottom
+                    .offset(x: 4, y: height - size - 4)
+            }
+
             // Shading toward the spine.
             LinearGradient(
                 colors: isRight ? [.black.opacity(0.22), .clear] : [.clear, .black.opacity(0.2)],

@@ -687,7 +687,7 @@ struct LoanSheet: View {
                         book.returnLoan()
                     } else {
                         book.loanStatus = status
-                        book.loanFriend = friend.trimmingCharacters(in: .whitespaces)
+                        book.loanFriend = friend.trimmingCharacters(in: .whitespacesAndNewlines)
                         book.loanDate = date
                     }
                     dismiss()
