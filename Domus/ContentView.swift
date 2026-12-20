@@ -1,0 +1,304 @@
+import SwiftUI
+import SwiftData
+
+private struct FocusSearchKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
+extension FocusedValues {
+    /// Moves keyboard focus to the library search field.
+    var focusSearch: (() -> Void)? {
+        get { self[FocusSearchKey.self] }
+        set { self[FocusSearchKey.self] = newValue }
+    }
+}
+
+enum AppSection: String, CaseIterable, Identifiable {
+    case home = "Home"
+    case library = "Library"
+    case series = "Series"
+    case authors = "Authors"
+    case loans = "Loans"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .home: "house"
+        case .library: "books.vertical"
+        case .series: "square.stack"
+        case .authors: "person.2"
+        case .loans: "arrow.left.arrow.right"
+        }
+    }
+}
+
+private enum ActiveSheet: Identifiable {
+    case scan
+    case newBook(BookMetadata?)
+    case newSeries
+
+    var id: String {
+        switch self {
+        case .scan: "scan"
+        case .newBook: "newBook"
+        case .newSeries: "newSeries"
+        }
+    }
+}
+
+struct ContentView: View {
+    @Query(sort: \Book.title) private var books: [Book]
+    @Query(sort: \Series.title) private var allSeries: [Series]
+
+    @State private var section: AppSection = .home
+    @State private var path = NavigationPath()
+    @State private var search = ""
+    @State private var sheet: ActiveSheet?
+    @State private var arrival = BookArrival()
+    @FocusState private var searchFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Sidebar(selection: $section)
+            Divider()
+            VStack(spacing: 0) {
+                searchBar
+                NavigationStack(path: $path) {
+                Group {
+                    if !search.trimmingCharacters(in: .whitespaces).isEmpty {
+                        SearchResultsView(query: search, books: books, series: allSeries)
+                    } else {
+                        sectionContent
+                    }
+                }
+                .background(Theme.background)
+                .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+                .navigationDestination(for: Series.self) { SeriesDetailView(series: $0) }
+                .navigationDestination(for: AuthorRoute.self) { AuthorDetailView(name: $0.name) }
+                }
+                .toolbar { toolbarContent }
+            }
+        }
+        .background(Theme.background)
+        .preferredColorScheme(.light)
+        .frame(minWidth: 960, minHeight: 640)
+        .environment(arrival)
+        .coordinateSpace(.named("app"))
+        .overlay { BookArrivalOverlay(arrival: arrival) }
+        // Exposes "focus search" to the Edit menu command (⌘F), which works from anywhere in the window.
+        .focusedSceneValue(\.focusSearch, { searchFocused = true })
+        .onChange(of: search) {
+            // Typing while on a book or author page returns to the results.
+            if !path.isEmpty { path = NavigationPath() }
+        }
+        .onChange(of: section) {
+            path = NavigationPath()
+            search = ""
+        }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .scan:
+                ScanSheet { metadata, _ in
+                    // Defer so the scan sheet finishes dismissing before the editor appears.
+                    Task { @MainActor in
+                        if !metadata.isbn.isEmpty, let existing = books.first(where: { $0.isbn == metadata.isbn }) {
+                            section = .library
+                            path.append(existing)
+                        } else {
+                            self.sheet = .newBook(metadata)
+                        }
+                    }
+                }
+            case .newBook(let metadata):
+                BookEditor(prefill: metadata) { newBook in
+                    // Show the new book flying onto the Home shelf.
+                    section = .home
+                    path = NavigationPath()
+                    search = ""
+                    arrival.start(newBook)
+                }
+            case .newSeries:
+                SeriesEditor(series: nil)
+            }
+        }
+    }
+
+    /// Always-visible search field above the content; searches the whole library.
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
+            TextField("Search your library by title, author, series, genre…", text: $search)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .focused($searchFocused)
+            if !search.isEmpty {
+                Button { search = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Capsule().fill(Theme.panel))
+        .overlay(Capsule().strokeBorder(Theme.ink.opacity(searchFocused ? 0.35 : 0.12)))
+        .frame(maxWidth: 560)
+        .padding(.horizontal, 40)
+        .padding(.top, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.background)
+    }
+
+    @ViewBuilder
+    private var sectionContent: some View {
+        switch section {
+        case .home: HomeView(onScan: { sheet = .scan }, onAdd: { sheet = .newBook(nil) })
+        case .library: LibraryView()
+        case .series: SeriesListView()
+        case .authors: AuthorsView()
+        case .loans: LoansView()
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup {
+            Menu {
+                let rows = books.map(BookRow.init)
+                ShareLink("Share as Text", item: LibraryExporter.text(rows))
+                ShareLink("Share as CSV", item: LibraryCSV(rows: rows), preview: SharePreview("My Library.csv"))
+                ShareLink("Share as PDF", item: LibraryPDF(rows: rows), preview: SharePreview("My Library.pdf"))
+            } label: {
+                Label("Share Library", systemImage: "square.and.arrow.up")
+            }
+            .disabled(books.isEmpty)
+
+            Menu {
+                Button("Scan ISBN…", systemImage: "barcode.viewfinder") { sheet = .scan }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("Add Book Manually…", systemImage: "square.and.pencil") { sheet = .newBook(nil) }
+                    .keyboardShortcut("n")
+                Button("New Series…", systemImage: "books.vertical") { sheet = .newSeries }
+            } label: {
+                Label("Add", systemImage: "plus")
+            }
+        }
+    }
+}
+
+struct Sidebar: View {
+    @Binding var selection: AppSection
+    /// Remembered between launches.
+    @AppStorage("sidebarExpanded") private var isExpanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "books.vertical.fill")
+                    .font(.system(size: 22))
+                    .frame(width: 44)
+                if isExpanded {
+                    Text("BOOKS").font(Theme.serif(20, weight: .semibold)).lineLimit(1)
+                }
+            }
+            .foregroundStyle(Theme.ink)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            ForEach(AppSection.allCases) { section in
+                Button { selection = section } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: section.symbol)
+                            .font(.system(size: 17))
+                            .frame(width: 44, height: 44)
+                        if isExpanded {
+                            Text(section.rawValue)
+                                .font(.system(size: 14, weight: .medium))
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .padding(.trailing, isExpanded ? 14 : 0)
+                    // Collapsed: exactly the icon's circle. Expanded: fill the sidebar width.
+                    .frame(maxWidth: isExpanded ? .infinity : 44, alignment: .leading)
+                    .foregroundStyle(selection == section ? Color.white : Theme.ink)
+                    .background(Capsule().fill(selection == section ? Theme.accent : Color.clear))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help(section.rawValue)
+                .accessibilityLabel(section.rawValue)
+            }
+            Spacer()
+
+            Button { isExpanded.toggle() } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "sidebar.leading")
+                        .font(.system(size: 16))
+                        .frame(width: 44, height: 44)
+                    if isExpanded {
+                        Text("Collapse").font(.system(size: 13)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                }
+                .foregroundStyle(Theme.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .help(isExpanded ? "Collapse sidebar" : "Expand sidebar")
+            .accessibilityLabel(isExpanded ? "Collapse sidebar" : "Expand sidebar")
+            .padding(.bottom, 10)
+        }
+        .padding(.horizontal, 14)
+        .frame(width: isExpanded ? 210 : 72, alignment: .leading)
+        .background(Theme.panel.opacity(0.5))
+        .animation(.easeInOut(duration: 0.2), value: isExpanded)
+    }
+}
+
+struct SearchResultsView: View {
+    let query: String
+    let books: [Book]
+    let series: [Series]
+
+    var body: some View {
+        let matchingBooks = books.filter { $0.matches(query) }
+        let matchingSeries = series.filter { $0.title.localizedStandardContains(query) }
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 30) {
+                Text("Results for “\(query)”").font(Theme.serif(32))
+
+                if matchingBooks.isEmpty && matchingSeries.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .frame(maxWidth: .infinity, minHeight: 300)
+                }
+                if !matchingSeries.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Series").font(Theme.serif(22))
+                        ForEach(matchingSeries) { series in
+                            NavigationLink(value: series) { SeriesRow(series: series) }
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if !matchingBooks.isEmpty {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Text("Books").font(Theme.serif(22))
+                        BookGrid(books: matchingBooks)
+                    }
+                }
+            }
+            .padding(40)
+        }
+    }
+}
+
+#Preview {
+    ContentView()
+        .modelContainer(for: [Book.self, Series.self, Author.self], inMemory: true)
+}

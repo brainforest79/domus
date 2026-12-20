@@ -1,0 +1,505 @@
+import SwiftUI
+import SwiftData
+import AppKit
+import UniformTypeIdentifiers
+
+/// Sheet for adding a new book or editing an existing one.
+struct BookEditor: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \Series.title) private var allSeries: [Series]
+    @Query private var allBooks: [Book]
+
+    let book: Book?
+    private let shouldFetchCover: Bool
+    /// Called with the newly created book (not when editing an existing one).
+    private let onSaved: ((Book) -> Void)?
+
+    @State private var title = ""
+    @State private var authors = ""
+    @State private var isbn = ""
+    @State private var publisher = ""
+    @State private var language = ""
+    @State private var summary = ""
+    @State private var year: Int?
+    @State private var pageCount: Int?
+    @State private var genres: [String] = []
+    @State private var newGenre = ""
+    @State private var seriesTitle = ""
+    @State private var seriesNumber: Double?
+    @State private var coverData: Data?
+    @State private var coverURL: URL?
+
+    @State private var isLookingUp = false
+    @State private var isFetchingCover = false
+    @State private var coverChoices: [BookLookupService.CoverCandidate] = []
+    @State private var showCoverChooser = false
+    @State private var statusMessage: String?
+    @State private var showImporter = false
+
+    init(book: Book? = nil, prefill: BookMetadata? = nil, onSaved: ((Book) -> Void)? = nil) {
+        self.book = book
+        self.onSaved = onSaved
+        shouldFetchCover = book == nil && prefill != nil
+        if let book {
+            _title = State(initialValue: book.title)
+            _authors = State(initialValue: book.authorsText)
+            _isbn = State(initialValue: book.isbn)
+            _publisher = State(initialValue: book.publisher)
+            _language = State(initialValue: book.language)
+            _summary = State(initialValue: book.summary)
+            _year = State(initialValue: book.publishedYear)
+            _pageCount = State(initialValue: book.pageCount)
+            _genres = State(initialValue: book.genres)
+            _seriesTitle = State(initialValue: book.series?.title ?? "")
+            _seriesNumber = State(initialValue: book.seriesPosition)
+            _coverData = State(initialValue: book.coverData)
+        } else if let prefill {
+            _title = State(initialValue: prefill.title)
+            _authors = State(initialValue: prefill.authors.joined(separator: ", "))
+            _isbn = State(initialValue: prefill.isbn)
+            _publisher = State(initialValue: prefill.publisher)
+            _language = State(initialValue: prefill.language)
+            _summary = State(initialValue: prefill.summary)
+            _year = State(initialValue: prefill.year)
+            _pageCount = State(initialValue: prefill.pageCount)
+            _coverURL = State(initialValue: prefill.coverURL)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 28) {
+                coverColumn
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        bookSection
+                        seriesSection
+                        genresSection
+                        descriptionSection
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, 4)
+                }
+            }
+            .padding(24)
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(book == nil ? "Add Book" : "Save", action: save)
+                    .buttonStyle(PillButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .padding()
+        }
+        .frame(width: 900, height: 600)
+        .sheet(isPresented: $showCoverChooser) {
+            CoverChooser(candidates: coverChoices) { choice in
+                apply(choice)
+                showCoverChooser = false
+            } onCancel: {
+                showCoverChooser = false
+            }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.image]) { result in
+            guard case .success(let url) = result else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url), let normalized = ImageTools.normalized(data) {
+                coverData = normalized
+            } else {
+                statusMessage = "That file couldn't be read as an image."
+            }
+        }
+        .task {
+            if shouldFetchCover, coverData == nil {
+                var metadata = BookMetadata(isbn: isbn)
+                metadata.coverURL = coverURL
+                isFetchingCover = true
+                defer { isFetchingCover = false }
+                coverData = await BookLookupService.cover(for: metadata)
+            }
+        }
+    }
+
+    private var coverColumn: some View {
+        VStack(spacing: 14) {
+            CoverView(book: previewBook, width: 150)
+                .overlay {
+                    if isFetchingCover {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.35))
+                            ProgressView().controlSize(.large).tint(.white)
+                        }
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.15), value: isFetchingCover)
+            VStack(spacing: 8) {
+                Button("Choose Image…") { showImporter = true }
+                Button("Paste Image") { pasteImage() }
+                Button("Fetch from ISBN") { Task { await fetchCover() } }
+                    .disabled(!BookLookupService.isValidISBN(isbn) || isFetchingCover)
+                Button("Remove Cover", role: .destructive) { coverData = nil }
+                    .disabled(coverData == nil)
+            }
+            .frame(maxWidth: .infinity)
+            .controlSize(.regular)
+            Spacer(minLength: 0)
+        }
+        .frame(width: 170)
+    }
+
+    /// A small caption above a control.
+    private func labeled<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            content()
+        }
+    }
+
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text.uppercased())
+            .font(.caption.weight(.semibold))
+            .tracking(0.8)
+            .foregroundStyle(.secondary)
+    }
+
+    private var bookSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionHeader("Book")
+            Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 14) {
+                GridRow {
+                    labeled("Title") { TextField("Title", text: $title, prompt: Text("Title")) }
+                        .gridCellColumns(3)
+                    labeled("Language") { TextField("Language", text: $language) }
+                }
+                GridRow {
+                    labeled("Authors (comma separated)") { TextField("Authors", text: $authors) }
+                        .gridCellColumns(2)
+                    labeled("Publisher") { TextField("Publisher", text: $publisher) }
+                        .gridCellColumns(2)
+                }
+                GridRow {
+                    labeled("ISBN") {
+                        HStack(spacing: 8) {
+                            TextField("ISBN", text: $isbn)
+                            Button {
+                                Task { await lookup() }
+                            } label: {
+                                if isLookingUp { ProgressView().controlSize(.small) } else { Text("Look Up") }
+                            }
+                            .disabled(!BookLookupService.isValidISBN(isbn) || isLookingUp)
+                        }
+                    }
+                    .gridCellColumns(2)
+                    labeled("Year") { TextField("Year", value: $year, format: .number.grouping(.never)) }
+                    labeled("Pages") { TextField("Pages", value: $pageCount, format: .number) }
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            if let statusMessage {
+                Text(statusMessage).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var seriesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionHeader("Series")
+            VStack(alignment: .leading, spacing: 14) {
+                labeled("Series title") {
+                    HStack(spacing: 8) {
+                        TextField("Series title", text: $seriesTitle)
+                            .textFieldStyle(.roundedBorder)
+                        if !allSeries.isEmpty {
+                            Menu("Existing") {
+                                ForEach(allSeries) { series in
+                                    Button(series.title) { seriesTitle = series.title }
+                                }
+                            }
+                            .fixedSize()
+                        }
+                    }
+                }
+                .frame(maxWidth: 360, alignment: .leading)
+                SeriesNumberPicker(number: $seriesNumber)
+            }
+        }
+    }
+
+    /// Genres already used by other books, offered as quick picks.
+    private var suggestedGenres: [String] {
+        let used = Set(genres.map { $0.lowercased() })
+        let all = Set(allBooks.flatMap(\.genres))
+        return all.filter { !used.contains($0.lowercased()) }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Adds each comma-separated name in the field as a chip, skipping duplicates.
+    private func commitGenres() {
+        for name in newGenre.split(separator: ",") {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !genres.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else { continue }
+            genres.append(trimmed)
+        }
+        newGenre = ""
+    }
+
+    private var genresSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionHeader("Genres")
+            if !genres.isEmpty {
+                FlowLayout(spacing: 8) {
+                    ForEach(genres, id: \.self) { genre in
+                        GenreChip(text: genre) { genres.removeAll { $0 == genre } }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                TextField("Add a genre", text: $newGenre)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(commitGenres)
+                    .onChange(of: newGenre) { _, value in
+                        if value.contains(",") { commitGenres() }
+                    }
+                    .frame(maxWidth: 260)
+                Button("Add", action: commitGenres)
+                    .disabled(newGenre.trimmingCharacters(in: .whitespaces).isEmpty)
+                if !suggestedGenres.isEmpty {
+                    Menu("Existing") {
+                        ForEach(suggestedGenres, id: \.self) { genre in
+                            Button(genre) { genres.append(genre) }
+                        }
+                    }
+                    .fixedSize()
+                }
+            }
+        }
+    }
+
+    private var descriptionSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionHeader("Description")
+            TextEditor(text: $summary)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .frame(minHeight: 110)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.3)))
+        }
+    }
+
+    /// A transient, uninserted book used only to render the cover preview.
+    private var previewBook: Book {
+        let preview = Book(title: title)
+        preview.authorsText = authors
+        preview.coverData = coverData
+        return preview
+    }
+
+    // MARK: - Actions
+
+    private func lookup() async {
+        isLookingUp = true
+        defer { isLookingUp = false }
+        do {
+            // Tell the service what we already have so it only requests what's missing.
+            var known = BookMetadata(isbn: isbn)
+            known.title = title
+            known.authors = authors.isEmpty ? [] : [authors]
+            known.publisher = publisher
+            known.language = language
+            known.summary = summary
+            known.year = year
+            known.pageCount = pageCount
+            if !known.hasGaps(needsCover: coverData == nil) {
+                statusMessage = "Nothing to look up: all details are already filled in."
+                return
+            }
+            guard let metadata = try await BookLookupService.lookup(isbn: isbn, known: known, needsCover: coverData == nil) else {
+                statusMessage = "No match found for this ISBN."
+                return
+            }
+            if title.isEmpty { title = metadata.title }
+            if authors.isEmpty { authors = metadata.authors.joined(separator: ", ") }
+            if publisher.isEmpty { publisher = metadata.publisher }
+            if language.isEmpty { language = metadata.language }
+            if summary.isEmpty { summary = metadata.summary }
+            if year == nil { year = metadata.year }
+            if pageCount == nil { pageCount = metadata.pageCount }
+            if coverData == nil {
+                isFetchingCover = true
+                defer { isFetchingCover = false }
+                coverData = await BookLookupService.cover(for: metadata)
+            }
+            statusMessage = "Filled in the missing details."
+        } catch {
+            statusMessage = "Lookup failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Fetches every available cover and lets the user pick one (applied directly if only one exists).
+    private func fetchCover() async {
+        isFetchingCover = true
+        defer { isFetchingCover = false }
+        let candidates = await BookLookupService.coverCandidates(for: BookMetadata(isbn: isbn))
+        switch candidates.count {
+        case 0:
+            statusMessage = "No cover found for this ISBN."
+        case 1:
+            apply(candidates[0])
+        default:
+            coverChoices = candidates
+            showCoverChooser = true
+        }
+    }
+
+    private func apply(_ candidate: BookLookupService.CoverCandidate) {
+        coverData = ImageTools.normalized(candidate.data) ?? candidate.data
+        statusMessage = nil
+    }
+
+    private func pasteImage() {
+        let pasteboard = NSPasteboard.general
+        let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
+        if let data, let normalized = ImageTools.normalized(data) {
+            coverData = normalized
+        } else {
+            statusMessage = "There's no image on the clipboard."
+        }
+    }
+
+    private func save() {
+        let target = book ?? Book()
+        if book == nil { context.insert(target) }
+
+        target.title = title.trimmingCharacters(in: .whitespaces)
+        target.authorsText = authors.trimmingCharacters(in: .whitespaces)
+        target.isbn = BookLookupService.normalize(isbn)
+        target.publisher = publisher
+        target.language = language
+        target.summary = summary
+        target.publishedYear = year
+        target.pageCount = pageCount
+        target.coverData = coverData
+        commitGenres()
+        target.genres = genres
+
+        let seriesName = seriesTitle.trimmingCharacters(in: .whitespaces)
+        if seriesName.isEmpty {
+            target.series = nil
+            target.seriesPosition = nil
+        } else {
+            let existing = allSeries.first { $0.title.caseInsensitiveCompare(seriesName) == .orderedSame }
+            let series = existing ?? Series(title: seriesName)
+            if existing == nil { context.insert(series) }
+            target.series = series
+            target.seriesPosition = seriesNumber
+        }
+        // Look up author info in the background; the book page shows it once it arrives.
+        Task { await AuthorStore.ensureAuthors(for: target, in: context) }
+        if book == nil { onSaved?(target) }
+        dismiss()
+    }
+}
+
+/// Chips for volumes 1–10 plus a field for anything else (e.g. 0.5 or 11). Tapping the selected chip clears it.
+private struct SeriesNumberPicker: View {
+    @Binding var number: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Number in series").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                ForEach(1...10, id: \.self) { value in
+                    chip(value)
+                }
+                Spacer(minLength: 8)
+                TextField("Other", value: $number, format: .number.grouping(.never))
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 64)
+            }
+        }
+    }
+
+    private func chip(_ value: Int) -> some View {
+        let selected = number == Double(value)
+        return Button {
+            number = selected ? nil : Double(value)
+        } label: {
+            Text("\(value)")
+                .font(.callout.weight(.medium))
+                .frame(minWidth: 22)
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+                .foregroundStyle(selected ? Color.white : Theme.ink)
+                .background(Capsule().fill(selected ? Theme.accent : Theme.ink.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Book \(value)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Grid of fetched covers; clicking one selects it.
+private struct CoverChooser: View {
+    let candidates: [BookLookupService.CoverCandidate]
+    let onSelect: (BookLookupService.CoverCandidate) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Choose a cover").font(Theme.serif(22, weight: .semibold))
+            Text("Covers marked “Other edition” belong to a different edition of the same book.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 20, alignment: .top)], spacing: 20) {
+                    ForEach(candidates) { candidate in
+                        Button { onSelect(candidate) } label: { tile(candidate) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(4)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 640, height: 520)
+    }
+
+    private func tile(_ candidate: BookLookupService.CoverCandidate) -> some View {
+        VStack(spacing: 8) {
+            Group {
+                if let image = NSImage(data: candidate.data) {
+                    Image(nsImage: image).resizable().scaledToFit()
+                } else {
+                    Color.secondary.opacity(0.2)
+                }
+            }
+            .frame(width: 140, height: 200)
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+            VStack(spacing: 2) {
+                Text(candidate.isExactEdition ? "This edition" : "Other edition")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(candidate.isExactEdition ? Theme.accent : Theme.ink)
+                Text("\(candidate.source) · \(candidate.width)×\(candidate.height)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+}
