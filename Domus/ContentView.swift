@@ -83,6 +83,8 @@ struct ContentView: View {
         .background(Theme.background)
         .preferredColorScheme(.light)
         .frame(minWidth: 960, minHeight: 640)
+        // Hide the window title ("BOOKS") shown in the title bar.
+        .toolbar(removing: .title)
         .environment(arrival)
         .coordinateSpace(.named("app"))
         .overlay { BookArrivalOverlay(arrival: arrival) }
