@@ -370,10 +370,14 @@ struct SeriesEditor: View {
         VStack(spacing: 0) {
             Form {
                 Section("Series") {
-                    TextField("Series title", text: $title)
+                    TextField("Series title", text: $title, prompt: Text("Series title"))
+                        .labelsHidden()
+                        .formField()
                 }
                 Section("Books in this series (\(members.count))") {
-                    TextField("Filter books", text: $filter)
+                    TextField("Filter books", text: $filter, prompt: Text("Filter books"))
+                        .labelsHidden()
+                        .formField()
                     if books.isEmpty {
                         Text("Add some books to your library first.").foregroundStyle(.secondary)
                     }
@@ -392,7 +396,8 @@ struct SeriesEditor: View {
                                 TextField("#", value: numberBinding(for: book), format: .number)
                                     .frame(width: 50)
                                     .multilineTextAlignment(.trailing)
-                                    .textFieldStyle(.roundedBorder)
+                                    .labelsHidden()
+                                    .formField()
                             }
                         }
                     }

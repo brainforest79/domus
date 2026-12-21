@@ -42,6 +42,7 @@ struct BookEditor: View {
     @State private var statusMessage: String?
     @State private var showImporter = false
     @State private var showCoverScanner = false
+    @State private var showSearch = false
 
     init(book: Book? = nil, prefill: BookMetadata? = nil, series: Series? = nil, nextSeriesNumber: Double? = nil, wishlist: Bool = false, onSaved: ((Book) -> Void)? = nil) {
         self.book = book
@@ -117,6 +118,14 @@ struct BookEditor: View {
                 showCoverChooser = false
             } onCancel: {
                 showCoverChooser = false
+            }
+        }
+        .sheet(isPresented: $showSearch) {
+            BookSearchSheet(title: title, author: authors.components(separatedBy: ",").first ?? "") { result in
+                showSearch = false
+                Task { await applySearchResult(result) }
+            } onCancel: {
+                showSearch = false
             }
         }
         .sheet(isPresented: $showCoverScanner) {
@@ -204,8 +213,13 @@ struct BookEditor: View {
             Toggle("Wishlist: I don't own this book yet", isOn: $isWishlist)
             Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 14) {
                 GridRow {
-                    labeled("Title") { TextField("Title", text: $title, prompt: Text("Title")) }
-                        .gridCellColumns(3)
+                    labeled("Title") {
+                        HStack(spacing: 8) {
+                            TextField("Title", text: $title, prompt: Text("Title"))
+                            Button("Search Online…") { showSearch = true }
+                        }
+                    }
+                    .gridCellColumns(3)
                     labeled("Language") { TextField("Language", text: $language) }
                 }
                 GridRow {
@@ -399,6 +413,30 @@ struct BookEditor: View {
         }
     }
 
+    /// Applies a book picked from the title/author search. The user chose it explicitly, so title,
+    /// authors and ISBN are replaced; everything else only fills in what's still empty.
+    private func applySearchResult(_ result: BookLookupService.SearchResult) async {
+        title = result.title
+        if !result.authors.isEmpty { authors = result.authors.joined(separator: ", ") }
+        if !result.isbn.isEmpty { isbn = result.isbn }
+        if publisher.isEmpty { publisher = result.publisher }
+        if year == nil { year = result.year }
+        if pageCount == nil { pageCount = result.pageCount }
+
+        // Use the cover the user just saw in the results first. The ISBN lookup below can come back
+        // with a "image not available" placeholder, and it would only run if no cover is set yet.
+        if coverData == nil, let url = result.largeCoverURL {
+            isFetchingCover = true
+            defer { isFetchingCover = false }
+            var coverOnly = BookMetadata()
+            coverOnly.coverURL = url
+            coverData = await BookLookupService.cover(for: coverOnly)
+        }
+
+        // With an ISBN, the normal lookup fills in the rest (summary, language, and a cover if still missing).
+        if BookLookupService.isValidISBN(isbn) { await lookup() } else { statusMessage = "Filled in the details. This book has no ISBN." }
+    }
+
     /// Uses the ISBN scanned from the barcode to fill in missing details and replace the cover.
     private func applyScanned(_ metadata: BookMetadata, found: Bool) async {
         isbn = metadata.isbn
@@ -546,6 +584,98 @@ private struct SeriesNumberPicker: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Book \(label)")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Finds a book by title and/or author, for when there is no ISBN to look up.
+private struct BookSearchSheet: View {
+    @State private var title: String
+    @State private var author: String
+    @State private var results: [BookLookupService.SearchResult] = []
+    @State private var isSearching = false
+    @State private var message: String?
+    let onSelect: (BookLookupService.SearchResult) -> Void
+    let onCancel: () -> Void
+
+    init(title: String, author: String,
+         onSelect: @escaping (BookLookupService.SearchResult) -> Void, onCancel: @escaping () -> Void) {
+        _title = State(initialValue: title)
+        _author = State(initialValue: author)
+        self.onSelect = onSelect
+        self.onCancel = onCancel
+    }
+
+    private var canSearch: Bool {
+        !(title + author).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isSearching
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Search for a book").font(Theme.serif(22, weight: .semibold))
+            HStack(spacing: 8) {
+                TextField("Title", text: $title).onSubmit { Task { await search() } }
+                TextField("Author (optional)", text: $author).onSubmit { Task { await search() } }
+                Button {
+                    Task { await search() }
+                } label: {
+                    if isSearching { ProgressView().controlSize(.small) } else { Text("Search") }
+                }
+                .disabled(!canSearch)
+            }
+            .textFieldStyle(.roundedBorder)
+
+            if let message {
+                Text(message).font(.callout).foregroundStyle(.secondary)
+            }
+            List(results) { result in
+                Button { onSelect(result) } label: { row(result) }
+                    .buttonStyle(.plain)
+            }
+            .listStyle(.inset)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 640, height: 560)
+        .task { if canSearch { await search() } }
+    }
+
+    private func row(_ result: BookLookupService.SearchResult) -> some View {
+        HStack(spacing: 12) {
+            AsyncImage(url: result.coverURL) { image in
+                image.resizable().scaledToFit()
+            } placeholder: {
+                Color.secondary.opacity(0.15)
+            }
+            .frame(width: 40, height: 58)
+            .clipShape(RoundedRectangle(cornerRadius: 2))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(result.title).font(.headline).lineLimit(2)
+                Text(result.authors.joined(separator: ", ")).foregroundStyle(.secondary).lineLimit(1)
+                let details = [result.year.map { String($0) }, result.publisher.isEmpty ? nil : result.publisher,
+                               result.isbn.isEmpty ? "No ISBN" : "ISBN \(result.isbn)"].compactMap { $0 }
+                Text(details.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+
+    private func search() async {
+        isSearching = true
+        message = nil
+        defer { isSearching = false }
+        do {
+            results = try await BookLookupService.search(title: title, author: author)
+            if results.isEmpty { message = "No books found. Try fewer words or just the author's surname." }
+        } catch {
+            results = []
+            message = "Search failed: \(error.localizedDescription)"
+        }
     }
 }
 

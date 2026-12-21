@@ -76,16 +76,106 @@ struct ShelfEditor: View {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    private var candidates: [Book] {
-        let query = titleSearch.trimmingCharacters(in: .whitespaces)
-        return query.isEmpty ? books : books.filter { $0.matches(query) }
+    /// Above this many books the full checklist gets unwieldy, so a search field is shown instead.
+    private let searchThreshold = 10
+
+    private var usesSearch: Bool { books.count > searchThreshold }
+
+    private var query: String { titleSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Books matching the search, by title or author; every word must match one of the two.
+    private var searchResults: [Book] {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return [] }
+        return books.filter { book in
+            words.allSatisfy { book.title.localizedStandardContains($0) || book.authorsText.localizedStandardContains($0) }
+        }
+    }
+
+    private var chosenBooks: [Book] {
+        books.filter { chosen.contains($0.persistentModelID) }
+    }
+
+    private func toggle(_ book: Book) {
+        if chosen.contains(book.persistentModelID) { chosen.remove(book.persistentModelID) } else { chosen.insert(book.persistentModelID) }
+    }
+
+    private func bookLabel(_ book: Book) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(book.title.isEmpty ? "Untitled" : book.title)
+            if !book.authorsText.isEmpty {
+                Text(book.authorsText).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Titles picker: a plain checklist for small libraries, a search field with results for large ones.
+    @ViewBuilder
+    private var titlesPicker: some View {
+        if usesSearch {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search by title or author", text: $titleSearch, prompt: Text("Search by title or author"))
+                    .labelsHidden()
+                if !titleSearch.isEmpty {
+                    Button { titleSearch = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Clear search")
+                }
+            }
+            .formField()
+            if !query.isEmpty {
+                let results = searchResults
+                if results.isEmpty {
+                    Text("No matching books.").foregroundStyle(.secondary)
+                }
+                ForEach(results.prefix(20)) { book in
+                    Button { toggle(book) } label: {
+                        HStack {
+                            bookLabel(book)
+                            Spacer()
+                            Image(systemName: chosen.contains(book.persistentModelID) ? "checkmark.circle.fill" : "plus.circle")
+                                .foregroundStyle(chosen.contains(book.persistentModelID) ? Theme.accent : Color.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                if results.count > 20 {
+                    Text("Showing 20 of \(results.count) — keep typing to narrow it down.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if !chosenBooks.isEmpty {
+                Text("On this shelf").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(chosenBooks) { book in
+                    HStack {
+                        bookLabel(book)
+                        Spacer()
+                        Button { toggle(book) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Remove \(book.title)")
+                    }
+                }
+            }
+        } else {
+            ForEach(books) { book in
+                Toggle(isOn: Binding(get: { chosen.contains(book.persistentModelID) }, set: { _ in toggle(book) })) {
+                    bookLabel(book)
+                }
+            }
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             Form {
                 Section("Name") {
-                    TextField("Shelf name", text: $name)
+                    TextField("Shelf name", text: $name, prompt: Text("Shelf name"))
+                        .labelsHidden()
+                        .formField()
                 }
                 Section("Genres") {
                     VStack(alignment: .leading, spacing: 8) {
@@ -109,25 +199,7 @@ struct ShelfEditor: View {
                     }
                 }
                 Section("Titles (\(chosen.count) chosen)") {
-                    TextField("Search titles", text: $titleSearch)
-                    if candidates.isEmpty {
-                        Text("No matching books.").foregroundStyle(.secondary)
-                    }
-                    ForEach(candidates) { book in
-                        Toggle(isOn: Binding(
-                            get: { chosen.contains(book.persistentModelID) },
-                            set: { on in
-                                if on { chosen.insert(book.persistentModelID) } else { chosen.remove(book.persistentModelID) }
-                            }
-                        )) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(book.title.isEmpty ? "Untitled" : book.title)
-                                if !book.authorsText.isEmpty {
-                                    Text(book.authorsText).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
+                    titlesPicker
                 }
             }
             .formStyle(.grouped)

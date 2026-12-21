@@ -162,7 +162,9 @@ struct SmartCollectionEditor: View {
         VStack(spacing: 0) {
             Form {
                 Section("Name") {
-                    TextField("Collection name", text: $name)
+                    TextField("Collection name", text: $name, prompt: Text("Collection name"))
+                        .labelsHidden()
+                        .formField()
                 }
                 Section("Authors") {
                     picker(title: "Add author", options: allAuthors, selection: $authors)
@@ -182,11 +184,13 @@ struct SmartCollectionEditor: View {
                     if useFrom {
                         TextField("Year", value: $yearFrom, format: .number.grouping(.never))
                             .multilineTextAlignment(.trailing)
+                            .formField()
                     }
                     Toggle("Until", isOn: $useTo)
                     if useTo {
                         TextField("Year", value: $yearTo, format: .number.grouping(.never))
                             .multilineTextAlignment(.trailing)
+                            .formField()
                     }
                 }
                 Section {

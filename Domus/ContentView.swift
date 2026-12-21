@@ -44,9 +44,11 @@ private enum ActiveSheet: Identifiable {
     case newWishlistBook
     case newSeries
     case newCollection
+    case importCSV(CSVTable, String)
 
     var id: String {
         switch self {
+        case .importCSV: "importCSV"
         case .newCollection: "newCollection"
         case .scan: "scan"
         case .newBook: "newBook"
@@ -61,6 +63,8 @@ struct ContentView: View {
     @Query(sort: \Book.title) private var books: [Book]
     @State private var showEPUBImporter = false
     @State private var epubError: String?
+    @State private var showCSVImporter = false
+    @State private var csvError: String?
     @Query(sort: \Series.title) private var allSeries: [Series]
 
     @State private var section: AppSection = .home
@@ -93,6 +97,10 @@ struct ContentView: View {
                 }
                 .toolbar { toolbarContent }
             }
+            // Attached here, not next to the EPUB importer: two file importers on one view clash.
+            .fileImporter(isPresented: $showCSVImporter, allowedContentTypes: [.commaSeparatedText, .plainText]) { result in
+                openCSV(result)
+            }
         }
         .background(Theme.background)
         .preferredColorScheme(.light)
@@ -121,8 +129,19 @@ struct ContentView: View {
         } message: {
             Text(epubError ?? "")
         }
+        .alert("Couldn't read CSV", isPresented: Binding(get: { csvError != nil }, set: { if !$0 { csvError = nil } })) {
+            Button("OK") { csvError = nil }
+        } message: {
+            Text(csvError ?? "")
+        }
         .sheet(item: $sheet) { sheet in
             switch sheet {
+            case .importCSV(let table, let fileName):
+                BookCSVImportSheet(table: table, fileName: fileName) { _ in
+                    section = .library
+                    path = NavigationPath()
+                    search = ""
+                }
             case .scan:
                 ScanSheet { metadata, _ in
                     // Defer so the scan sheet finishes dismissing before the editor appears.
@@ -154,6 +173,28 @@ struct ContentView: View {
                 SeriesEditor(series: nil)
             case .newCollection:
                 SmartCollectionEditor(collection: nil)
+            }
+        }
+    }
+
+    /// Reads the chosen CSV file and opens the import sheet.
+    private func openCSV(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let error):
+            csvError = error.localizedDescription
+        case .success(let url):
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                guard let table = CSVTable(data: data), !table.headers.isEmpty else {
+                    csvError = "The file doesn't look like a CSV with a header row."
+                    return
+                }
+                // Defer so the file panel finishes dismissing before the sheet appears.
+                Task { @MainActor in sheet = .importCSV(table, url.lastPathComponent) }
+            } catch {
+                csvError = error.localizedDescription
             }
         }
     }
@@ -245,6 +286,7 @@ struct ContentView: View {
                 Button("Add to Wishlist…", systemImage: "heart") { sheet = .newWishlistBook }
                 Button("Add EPUB…", systemImage: "doc.badge.plus") { showEPUBImporter = true }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("Import from CSV…", systemImage: "tablecells") { showCSVImporter = true }
                 Button("New Series…", systemImage: "books.vertical") { sheet = .newSeries }
                 Button("New Smart Collection…", systemImage: "sparkles.rectangle.stack") { sheet = .newCollection }
             } label: {
@@ -319,8 +361,10 @@ struct Sidebar: View {
             .accessibilityLabel(isExpanded ? "Collapse sidebar" : "Expand sidebar")
             .padding(.bottom, 10)
         }
-        .padding(.horizontal, 14)
-        .frame(width: isExpanded ? 210 : 72, alignment: .leading)
+        // Collapsed, the sidebar must still be wider than the window's traffic-light buttons,
+        // otherwise they spill over its divider. The extra padding keeps the 44pt icons centred.
+        .padding(.horizontal, isExpanded ? 14 : 26)
+        .frame(width: isExpanded ? 210 : 96, alignment: .leading)
         .background(Theme.panel.opacity(0.5))
         .animation(.easeInOut(duration: 0.2), value: isExpanded)
     }
@@ -366,5 +410,5 @@ struct SearchResultsView: View {
 
 #Preview {
     ContentView()
-        .modelContainer(for: [Book.self, Series.self, Author.self, SmartCollection.self], inMemory: true)
+        .modelContainer(for: [Book.self, Series.self, Author.self, SmartCollection.self, Shelf.self], inMemory: true)
 }

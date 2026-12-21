@@ -30,6 +30,32 @@ struct PillButtonStyle: ButtonStyle {
     }
 }
 
+/// Makes a text field in a dialog easy to spot: a white box with a visible outline that turns
+/// accent-coloured and thicker while the field is being edited. Apply it to a `TextField`
+/// (or a row containing one) and hide the field's label with `.labelsHidden()`.
+struct FormFieldModifier: ViewModifier {
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.plain)
+            .focused($isFocused)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.white))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(isFocused ? Theme.accent : Theme.ink.opacity(0.25), lineWidth: isFocused ? 2 : 1)
+            )
+            .shadow(color: Theme.accent.opacity(isFocused ? 0.25 : 0), radius: 4)
+            .animation(.easeOut(duration: 0.12), value: isFocused)
+    }
+}
+
+extension View {
+    func formField() -> some View { modifier(FormFieldModifier()) }
+}
+
 /// Small round icon button (bookmark / share style).
 struct CircleIconStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

@@ -67,6 +67,9 @@ final class Book {
     var loanFriend: String = ""
     var loanDate: Date?
 
+    /// Shelves this book was picked for by hand.
+    var shelves: [Shelf] = []
+
     var series: Series?
     /// Legacy whole-number position, kept so existing libraries still load. Use `seriesPosition`.
     var seriesNumber: Int?
@@ -229,6 +232,37 @@ final class SmartCollection {
         default: break
         }
         return parts.isEmpty ? "All books" : parts.joined(separator: " · ")
+    }
+}
+
+/// A user-made shelf in the library. It holds every book with any of its genres,
+/// plus any titles the user picked by hand.
+@Model
+final class Shelf {
+    var name: String = ""
+    /// Books with any of these genres belong to the shelf.
+    var genres: [String] = []
+    /// Titles picked by hand, regardless of genre.
+    @Relationship(deleteRule: .nullify, inverse: \Book.shelves)
+    var books: [Book] = []
+    var dateCreated: Date = Date.now
+
+    init(name: String = "") {
+        self.name = name
+    }
+
+    func includes(_ book: Book) -> Bool {
+        if books.contains(where: { $0.persistentModelID == book.persistentModelID }) { return true }
+        let wanted = Set(genres.map { $0.lowercased() })
+        return book.genres.contains { wanted.contains($0.lowercased()) }
+    }
+
+    /// e.g. "Fantasy, Adventure · 3 chosen titles".
+    var summary: String {
+        var parts = [String]()
+        if !genres.isEmpty { parts.append(genres.joined(separator: ", ")) }
+        if !books.isEmpty { parts.append("\(books.count) chosen \(books.count == 1 ? "title" : "titles")") }
+        return parts.isEmpty ? "Empty shelf" : parts.joined(separator: " · ")
     }
 }
 

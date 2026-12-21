@@ -64,7 +64,8 @@ nonisolated enum BookLookupService {
             return result // Already complete: no requests at all.
         }
 
-        var firstError: Error?
+        var openLibraryError: Error?
+        var googleError: Error?
         var foundAnything = false
 
         if openLibraryCanHelp {
@@ -73,7 +74,7 @@ nonisolated enum BookLookupService {
                     result.fill(from: found, needsCover: needsCover)
                     foundAnything = true
                 }
-            } catch { firstError = error }
+            } catch { openLibraryError = error }
         }
 
         if result.hasGaps(needsCover: needsCover) {
@@ -82,7 +83,18 @@ nonisolated enum BookLookupService {
                     result.fill(from: found, needsCover: needsCover)
                     foundAnything = true
                 }
-            } catch { firstError = firstError ?? error }
+            } catch {
+                googleError = error
+                // The Google Books API has a shared daily quota that is often used up (HTTP 429).
+                // Google's older Atom feed serves the same catalogue without that quota.
+                do {
+                    if let found = try await fetchGoogleFeed(isbn) {
+                        result.fill(from: found, needsCover: needsCover)
+                        foundAnything = true
+                    }
+                    googleError = nil // The feed answered, so the API failure doesn't matter.
+                } catch {}
+            }
         }
 
         if foundAnything && result.summary.isEmpty {
@@ -90,7 +102,7 @@ nonisolated enum BookLookupService {
         }
 
         if !foundAnything {
-            if let firstError { throw firstError }
+            if let failure = openLibraryError ?? googleError { throw failure }
             return nil
         }
         return result
@@ -312,6 +324,8 @@ nonisolated enum BookLookupService {
             var pageCount: Int?
             var language: String?
             var imageLinks: Links?
+            struct Identifier: Decodable { var identifier: String }
+            var industryIdentifiers: [Identifier]?
         }
         var items: [Item]?
     }
@@ -338,8 +352,246 @@ nonisolated enum BookLookupService {
         return metadata
     }
 
+    // MARK: - Google Books feed (no API quota)
+
+    /// Google's legacy Atom feed. It isn't covered by the API's daily quota, so it still works
+    /// when `fetchGoogle` gets a 429. Only the first result is read.
+    private static func fetchGoogleFeed(_ isbn: String) async throws -> BookMetadata? {
+        guard let url = URL(string: "https://www.google.com/books/feeds/volumes?q=isbn:\(isbn)&max-results=1") else { return nil }
+        let data = try await fetchData(url)
+        let parser = AtomFeedParser(isbn: isbn)
+        let xml = XMLParser(data: data)
+        xml.delegate = parser
+        xml.parse()
+        guard !parser.metadata.title.isEmpty else { return nil }
+        return parser.metadata
+    }
+
+    /// Reads the first `<entry>` of a Google Books Atom feed into `BookMetadata`.
+    private final class AtomFeedParser: NSObject, XMLParserDelegate {
+        private(set) var metadata: BookMetadata
+        private var inEntry = false
+        private var finished = false
+        private var text = ""
+        private var titles: [String] = []
+
+        init(isbn: String) { metadata = BookMetadata(isbn: isbn) }
+
+        func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                    qualifiedName qName: String?, attributes: [String: String] = [:]) {
+            guard !finished else { return }
+            if elementName == "entry" { inEntry = true }
+            guard inEntry else { return }
+            if elementName == "link", attributes["rel"]?.hasSuffix("/thumbnail") == true, let href = attributes["href"] {
+                metadata.coverURL = largeGoogleCover(href)
+            }
+            text = ""
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if inEntry { text += string }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+            guard inEntry, !finished else { return }
+            let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch elementName {
+            case "dc:title": if !value.isEmpty { titles.append(value) }
+            case "dc:creator": if !value.isEmpty { metadata.authors.append(value) }
+            case "dc:publisher": if metadata.publisher.isEmpty { metadata.publisher = value }
+            case "dc:date": if metadata.year == nil { metadata.year = year(from: value) }
+            case "dc:format":
+                // Formats look like "352 pages"; "0 pages" means unknown.
+                if value.hasSuffix(" pages"), let pages = Int(value.dropLast(6)), pages > 0 { metadata.pageCount = pages }
+            case "dc:language":
+                if !value.isEmpty { metadata.language = Locale.current.localizedString(forLanguageCode: value)?.capitalized ?? value }
+            case "dc:description": metadata.summary = Self.unescape(value)
+            case "entry":
+                metadata.title = titles.joined(separator: ": ")
+                finished = true
+            default: break
+            }
+        }
+
+        /// The feed double-encodes HTML entities (e.g. `&#39;`), so they survive XML decoding.
+        private static func unescape(_ value: String) -> String {
+            var result = value
+            let named: [String: String] = ["&quot;": "\"", "&lt;": "<", "&gt;": ">", "&nbsp;": " "]
+            for (entity, character) in named {
+                result = result.replacingOccurrences(of: entity, with: character)
+            }
+            result = result.replacingOccurrences(of: "&amp;", with: "&") // Last, so "&amp;lt;" isn't unescaped twice.
+            // Numeric entities such as &#39; or &#x27;.
+            while let range = result.range(of: #"&#(x[0-9A-Fa-f]+|[0-9]+);"#, options: .regularExpression) {
+                let body = result[range].dropFirst(2).dropLast()
+                let code = body.hasPrefix("x") ? UInt32(body.dropFirst(), radix: 16) : UInt32(body)
+                let replacement = code.flatMap(Unicode.Scalar.init).map { String(Character($0)) } ?? ""
+                result.replaceSubrange(range, with: replacement)
+            }
+            return result
+        }
+    }
+
+    // MARK: - Search by title / author
+
+    /// One candidate from a title/author search. `isbn` is empty when the source doesn't know one.
+    struct SearchResult: Identifiable, Sendable {
+        let id = UUID()
+        var title: String
+        var authors: [String]
+        var year: Int?
+        var publisher = ""
+        var pageCount: Int?
+        var isbn = ""
+        var coverURL: URL?
+
+        /// The list shows Open Library's medium thumbnail; saving wants the large one.
+        var largeCoverURL: URL? {
+            guard let coverURL else { return nil }
+            return URL(string: coverURL.absoluteString.replacingOccurrences(of: "-M.jpg", with: "-L.jpg"))
+        }
+
+        var metadata: BookMetadata {
+            var metadata = BookMetadata(isbn: isbn)
+            metadata.title = title
+            metadata.authors = authors
+            metadata.publisher = publisher
+            metadata.year = year
+            metadata.pageCount = pageCount
+            metadata.coverURL = coverURL
+            return metadata
+        }
+    }
+
+    /// Searches for books without needing an ISBN. Open Library goes first (no quota); Google Books
+    /// is only asked when that gives few results. Throws only if every request that was needed failed.
+    static func search(title: String, author: String = "") async throws -> [SearchResult] {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let author = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty || !author.isEmpty else { return [] }
+
+        var results: [SearchResult] = []
+        var openLibraryError: Error?
+        var googleError: Error?
+
+        do { results = try await searchOpenLibrary(title: title, author: author) } catch { openLibraryError = error }
+
+        if results.count < 5 {
+            do {
+                let extra = try await searchGoogle(title: title, author: author)
+                // Skip books that Open Library already returned.
+                let known = Set(results.map { duplicateKey($0) })
+                results += extra.filter { !known.contains(duplicateKey($0)) }
+            } catch { googleError = error }
+        }
+
+        if results.isEmpty, let failure = openLibraryError ?? googleError { throw failure }
+        return results
+    }
+
+    private static func duplicateKey(_ result: SearchResult) -> String {
+        let author = result.authors.first ?? ""
+        return (result.title + "|" + author).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    /// Prefers an ISBN-13, falling back to an ISBN-10.
+    private static func bestISBN(_ candidates: [String]) -> String {
+        let cleaned = candidates.map(normalize)
+        return cleaned.first { $0.count == 13 && isValidISBN($0) }
+            ?? cleaned.first { $0.count == 10 }
+            ?? ""
+    }
+
+    private struct OLSearchResults: Decodable {
+        struct Doc: Decodable {
+            var title: String?
+            var author_name: [String]?
+            var first_publish_year: Int?
+            var publisher: [String]?
+            var isbn: [String]?
+            var cover_i: Int?
+            var number_of_pages_median: Int?
+        }
+        var docs: [Doc]?
+    }
+
+    private static func searchOpenLibrary(title: String, author: String) async throws -> [SearchResult] {
+        guard var components = URLComponents(string: "https://openlibrary.org/search.json") else { return [] }
+        var items = [URLQueryItem]()
+        if !title.isEmpty { items.append(URLQueryItem(name: "title", value: title)) }
+        if !author.isEmpty { items.append(URLQueryItem(name: "author", value: author)) }
+        items.append(URLQueryItem(name: "fields", value: "title,author_name,first_publish_year,publisher,isbn,cover_i,number_of_pages_median"))
+        items.append(URLQueryItem(name: "limit", value: "25"))
+        components.queryItems = items
+        guard let url = components.url else { return [] }
+
+        let data = try await fetchData(url)
+        let decoded = try JSONDecoder().decode(OLSearchResults.self, from: data)
+        return (decoded.docs ?? []).compactMap { doc in
+            guard let title = doc.title, !title.isEmpty else { return nil }
+            return SearchResult(
+                title: title,
+                authors: doc.author_name ?? [],
+                year: doc.first_publish_year,
+                publisher: doc.publisher?.first ?? "",
+                pageCount: doc.number_of_pages_median,
+                isbn: bestISBN(doc.isbn ?? []),
+                coverURL: doc.cover_i.flatMap { URL(string: "https://covers.openlibrary.org/b/id/\($0)-M.jpg") })
+        }
+    }
+
+    private static func searchGoogle(title: String, author: String) async throws -> [SearchResult] {
+        guard var components = URLComponents(string: "https://www.googleapis.com/books/v1/volumes") else { return [] }
+        var terms = [String]()
+        if !title.isEmpty { terms.append("intitle:\(title)") }
+        if !author.isEmpty { terms.append("inauthor:\(author)") }
+        components.queryItems = [URLQueryItem(name: "q", value: terms.joined(separator: " ")),
+                                 URLQueryItem(name: "maxResults", value: "20"),
+                                 URLQueryItem(name: "printType", value: "books")]
+        guard let url = components.url else { return [] }
+
+        let data = try await fetchData(url)
+        let decoded = try JSONDecoder().decode(GBResponse.self, from: data)
+        return (decoded.items ?? []).compactMap { item in
+            let info = item.volumeInfo
+            guard let title = info.title, !title.isEmpty else { return nil }
+            return SearchResult(
+                title: [title, info.subtitle].compactMap { $0 }.joined(separator: ": "),
+                authors: info.authors ?? [],
+                year: info.publishedDate.flatMap(year(from:)),
+                publisher: info.publisher ?? "",
+                pageCount: info.pageCount,
+                isbn: bestISBN((info.industryIdentifiers ?? []).map(\.identifier)),
+                coverURL: (info.imageLinks?.thumbnail ?? info.imageLinks?.smallThumbnail)
+                    .flatMap { URL(string: $0.replacingOccurrences(of: "http://", with: "https://")) })
+        }
+    }
+
+    // MARK: - Networking
+
+    /// Why a lookup service refused a request, in words the user can act on.
+    enum LookupError: LocalizedError {
+        case http(status: Int, source: String)
+
+        var errorDescription: String? {
+            switch self {
+            case .http(429, let source):
+                "\(source) has temporarily limited lookups (too many requests). Try again later, or fill in the details by hand."
+            case .http(let status, let source):
+                "\(source) isn't responding properly (error \(status)). Try again later, or fill in the details by hand."
+            }
+        }
+    }
+
+    private static func sourceName(for url: URL) -> String {
+        let host = url.host() ?? "The lookup service"
+        if host.contains("openlibrary") { return "Open Library" }
+        if host.contains("google") { return "Google Books" }
+        return host
+    }
+
     /// Fetches a URL with a timeout, rejects non-2xx responses (e.g. Google's 429 quota errors,
-    /// which would otherwise look like "no results"), and retries once on failure.
+    /// which would otherwise look like "no results"), and retries once on transient failure.
     private static func fetchData(_ url: URL) async throws -> Data {
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
@@ -348,11 +600,13 @@ nonisolated enum BookLookupService {
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
-                    throw URLError(.badServerResponse)
+                    throw LookupError.http(status: status, source: sourceName(for: url))
                 }
                 return data
             } catch {
                 lastError = error
+                // Client errors, including 429 quota limits, won't improve on a retry.
+                if case LookupError.http(let status, _) = error, (400..<500).contains(status) { break }
                 if attempt == 0 { try? await Task.sleep(for: .seconds(1)) }
             }
         }

@@ -227,6 +227,12 @@ struct LibraryView: View {
     @State private var filter: ReadFilter = .all
     @State private var sort: BookSort = .title
     @State private var selectedGenres: Set<String> = []
+    @Query(sort: \Shelf.name) private var shelves: [Shelf]
+    @Environment(\.modelContext) private var context
+    @State private var selectedShelf: Shelf?
+    @State private var showNewShelf = false
+    @State private var editingShelf: Shelf?
+    @State private var shelfToDelete: Shelf?
     /// Remembered between launches; covers is the default.
     @AppStorage("libraryLayout") private var layoutRaw = LibraryLayout.covers.rawValue
 
@@ -243,6 +249,7 @@ struct LibraryView: View {
     private var visibleBooks: [Book] {
         let wanted = Set(selectedGenres.map { $0.lowercased() })
         let filtered = books.filter {
+            if let selectedShelf, !selectedShelf.includes($0) { return false }
             // With genres selected, a book must have at least one of them.
             if !wanted.isEmpty, !$0.genres.contains(where: { wanted.contains($0.lowercased()) }) { return false }
             return switch filter {
@@ -339,6 +346,21 @@ struct LibraryView: View {
                     .fixedSize()
                 }
 
+                ShelfBar(shelves: shelves, selected: $selectedShelf,
+                         onNew: { showNewShelf = true },
+                         onEdit: { editingShelf = $0 },
+                         onDelete: { shelfToDelete = $0 })
+
+                if let selectedShelf {
+                    HStack(spacing: 12) {
+                        Text(selectedShelf.summary).font(.system(size: 12)).foregroundStyle(Theme.secondary)
+                        Button("Edit Shelf") { editingShelf = selectedShelf }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
+
                 if !allGenres.isEmpty {
                     FlowLayout(spacing: 8) {
                         ForEach(allGenres, id: \.self) { genre in
@@ -368,6 +390,22 @@ struct LibraryView: View {
                 }
             }
             .padding(40)
+        }
+        .sheet(isPresented: $showNewShelf) {
+            ShelfEditor(shelf: nil) { selectedShelf = $0 }
+        }
+        .sheet(item: $editingShelf) { ShelfEditor(shelf: $0) }
+        .confirmationDialog("Delete the shelf “\(shelfToDelete?.name ?? "")”?",
+                            isPresented: Binding(get: { shelfToDelete != nil }, set: { if !$0 { shelfToDelete = nil } })) {
+            Button("Delete Shelf", role: .destructive) {
+                if let shelf = shelfToDelete {
+                    if selectedShelf?.persistentModelID == shelf.persistentModelID { selectedShelf = nil }
+                    context.delete(shelf)
+                }
+                shelfToDelete = nil
+            }
+        } message: {
+            Text("The books stay in your library.")
         }
     }
 }
@@ -411,7 +449,7 @@ private struct BookDetailContent: View {
             ZStack(alignment: .top) {
                 // Two-tone backdrop: darker hero band on top, lighter panel the cover overlaps.
                 VStack(spacing: 0) {
-                    Theme.background.frame(height: heroHeight)
+                    Theme.background.frame(height: bandHeight)
                     Theme.panel
                         .shadow(color: .black.opacity(0.06), radius: 14, y: -4)
                 }
@@ -462,6 +500,11 @@ private struct BookDetailContent: View {
 
     /// Height of the darker top band; the cover straddles its bottom edge.
     private let heroHeight: CGFloat = 270
+    /// Measured height of the hero text (title, author, genres...), which varies with the title length.
+    @State private var heroTextHeight: CGFloat = 0
+    /// The band grows with the text so a long title never pushes the genre chips across its edge.
+    /// (50 is the content's top padding, 32 the breathing room between the chips and the band's edge.)
+    private var bandHeight: CGFloat { max(heroHeight, 50 + heroTextHeight + 32) }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 44) {
@@ -503,7 +546,9 @@ private struct BookDetailContent: View {
                             .padding(.top, 4)
                         }
                     }
-                    .frame(height: heroHeight - 50, alignment: .topLeading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heroTextHeight = $0 }
+                    .padding(.bottom, 32)
+                    .frame(minHeight: heroHeight - 50, alignment: .topLeading)
 
                     // Actions sit on the lighter panel, followed by a hairline divider.
                     VStack(alignment: .leading, spacing: 18) {
@@ -742,7 +787,9 @@ struct LoanSheet: View {
                 ForEach(LoanStatus.allCases) { Text($0.label).tag($0) }
             }
             if status != .none {
-                TextField(status.friendPrompt, text: $friend)
+                TextField(status.friendPrompt, text: $friend, prompt: Text(status.friendPrompt))
+                    .labelsHidden()
+                    .formField()
                 DatePicker("Date", selection: $date, displayedComponents: .date)
             }
             HStack {

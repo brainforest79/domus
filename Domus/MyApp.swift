@@ -8,7 +8,7 @@ import SwiftData
         WindowGroup {
             ContentView()
         }
-        .modelContainer(for: [Book.self, Series.self, Author.self, SmartCollection.self])
+        .modelContainer(for: [Book.self, Series.self, Author.self, SmartCollection.self, Shelf.self])
         .commands {
             // Appears under Edit ▸ Find, and works wherever you are in the app.
             CommandGroup(after: .textEditing) {

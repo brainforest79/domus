@@ -30,6 +30,8 @@
     { "path": "EPUBOpenBook.swift", "target-membership": [ "Domus/compile-sources" ] },
     { "path": "StatsViews.swift", "target-membership": [ "Domus/compile-sources" ] },
     { "path": "LibraryLayouts.swift", "target-membership": [ "Domus/compile-sources" ] },
+    { "path": "BookCSVImport.swift", "target-membership": [ "Domus/compile-sources" ] },
+    { "path": "ShelfViews.swift", "target-membership": [ "Domus/compile-sources" ] },
     {
       "kind": "group",
       "name": "Products",

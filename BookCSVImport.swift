@@ -250,7 +250,6 @@ enum BookCSVImporter {
             if columns[.status] == nil, item.finishedDate != nil, !item.isDNF { item.isRead = true }
             // A book that has been read (or abandoned) isn't a wish any more.
             if isTrue(value(row, .wantToRead)), !item.isRead, !item.isDNF, !item.isReading { item.isWishlist = true }
-            if item.isRead || item.isDNF || item.isReading { item.isWishlist = item.isWishlist && false }
             items.append(item)
         }
         markDuplicates(&items, existing: existing)
