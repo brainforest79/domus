@@ -22,8 +22,21 @@ enum AppSection: String, CaseIterable, Identifiable {
     case authors = "Authors"
     case loans = "Loans"
     case stats = "Stats"
+    case vinylHome = "Vinyl Home"
+    case vinylCollection = "My Vinyl Collection"
+    case vinylSmartCollections = "Smart Collections"
+    case vinylLoans = "Loan"
+    case vinylDashboard = "Dashboard"
 
     var id: String { rawValue }
+
+    /// The sidebar group this section belongs to.
+    var group: SidebarGroup {
+        switch self {
+        case .vinylHome, .vinylCollection, .vinylSmartCollections, .vinylLoans, .vinylDashboard: .vinyl
+        default: .books
+        }
+    }
 
     var symbol: String {
         switch self {
@@ -34,6 +47,33 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .authors: "person.2"
         case .loans: "arrow.left.arrow.right"
         case .stats: "chart.bar"
+        case .vinylHome: "house"
+        case .vinylCollection: "opticaldisc"
+        case .vinylSmartCollections: "sparkles.rectangle.stack"
+        case .vinylLoans: "arrow.left.arrow.right"
+        case .vinylDashboard: "chart.bar"
+        }
+    }
+}
+
+/// The top-level sidebar groups. Only one is expanded at a time.
+enum SidebarGroup: String, CaseIterable, Identifiable {
+    case books = "Book Library"
+    case vinyl = "Vinyl"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .books: "books.vertical"
+        case .vinyl: "opticaldisc"
+        }
+    }
+
+    var sections: [AppSection] {
+        switch self {
+        case .books: [.home, .library, .series, .collections, .authors, .loans, .stats]
+        case .vinyl: [.vinylHome, .vinylCollection, .vinylSmartCollections, .vinylLoans, .vinylDashboard]
         }
     }
 }
@@ -45,9 +85,19 @@ private enum ActiveSheet: Identifiable {
     case newSeries
     case newCollection
     case importCSV(CSVTable, String)
+    case newVinyl
+    case scanVinyl
+    case newVinylScanned(String)
+    case newVinylWishlist
+    case newVinylCollection
 
     var id: String {
         switch self {
+        case .scanVinyl: "scanVinyl"
+        case .newVinylScanned: "newVinylScanned"
+        case .newVinyl: "newVinyl"
+        case .newVinylWishlist: "newVinylWishlist"
+        case .newVinylCollection: "newVinylCollection"
         case .importCSV: "importCSV"
         case .newCollection: "newCollection"
         case .scan: "scan"
@@ -66,6 +116,7 @@ struct ContentView: View {
     @State private var showCSVImporter = false
     @State private var csvError: String?
     @Query(sort: \Series.title) private var allSeries: [Series]
+    @Query(sort: \VinylRecord.title) private var vinylRecords: [VinylRecord]
 
     @State private var section: AppSection = .home
     @State private var path = NavigationPath()
@@ -86,7 +137,11 @@ struct ContentView: View {
                 NavigationStack(path: $path) {
                 Group {
                     if !search.trimmingCharacters(in: .whitespaces).isEmpty {
-                        SearchResultsView(query: search, books: books, series: allSeries)
+                        if section.group == .vinyl {
+                            VinylSearchResultsView(query: search, records: vinylRecords)
+                        } else {
+                            SearchResultsView(query: search, books: books, series: allSeries)
+                        }
                     } else {
                         sectionContent
                     }
@@ -97,6 +152,8 @@ struct ContentView: View {
                 .navigationDestination(for: SmartCollection.self) { SmartCollectionDetailView(collection: $0) }
                 .navigationDestination(for: AuthorRoute.self) { AuthorDetailView(name: $0.name) }
                 .navigationDestination(for: ReadRoute.self) { EPUBReaderView(book: $0.book) }
+                .navigationDestination(for: VinylRecord.self) { VinylDetailView(record: $0) }
+                .navigationDestination(for: VinylSmartCollection.self) { VinylSmartCollectionDetailView(collection: $0) }
                 }
                 .toolbar { toolbarContent }
             }
@@ -200,8 +257,39 @@ struct ContentView: View {
                 SeriesEditor(series: nil)
             case .newCollection:
                 SmartCollectionEditor(collection: nil)
+            case .newVinyl:
+                VinylEditor { _ in showVinylCollection() }
+            case .scanVinyl:
+                VinylScanSheet { code in
+                    // Defer so the scan sheet finishes dismissing before the next sheet appears.
+                    Task { @MainActor in
+                        // Leading zeros differ between UPC-A and EAN-13 spellings of the same code.
+                        func key(_ code: String) -> String { String(code.filter(\.isNumber).drop { $0 == "0" }) }
+                        if let existing = vinylRecords.first(where: { !$0.barcode.isEmpty && key($0.barcode) == key(code) }) {
+                            section = .vinylCollection
+                            path = NavigationPath()
+                            path.append(existing)
+                        } else {
+                            self.sheet = .newVinylScanned(code)
+                        }
+                    }
+                }
+            case .newVinylScanned(let code):
+                // Opens with the barcode filled in and the lookup already running.
+                VinylEditor(scannedBarcode: code) { _ in showVinylCollection() }
+            case .newVinylWishlist:
+                VinylEditor(wishlist: true) { _ in showVinylCollection() }
+            case .newVinylCollection:
+                VinylSmartCollectionEditor(collection: nil)
             }
         }
+    }
+
+    /// Shows the vinyl collection, e.g. after adding a record.
+    private func showVinylCollection() {
+        section = .vinylCollection
+        path = NavigationPath()
+        search = ""
     }
 
     /// Reads the chosen CSV file and opens the import sheet.
@@ -256,7 +344,7 @@ struct ContentView: View {
     private var searchBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(Theme.secondary)
-            TextField("Search your library by title, author, series, genre…", text: $search)
+            TextField(section.group == .vinyl ? "Search your records by title, artist, label, genre…" : "Search your library by title, author, series, genre…", text: $search)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($searchFocused)
@@ -290,11 +378,36 @@ struct ContentView: View {
         case .authors: AuthorsView()
         case .loans: LoansView()
         case .stats: StatsView()
+        case .vinylHome: VinylHomeView(onScan: { sheet = .scanVinyl }, onAdd: { sheet = .newVinyl })
+        case .vinylCollection: VinylCollectionView(onAdd: { sheet = .newVinyl })
+        case .vinylSmartCollections: VinylSmartCollectionsView()
+        case .vinylLoans: VinylLoansView()
+        case .vinylDashboard: VinylDashboardView()
         }
     }
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        if section.group == .vinyl {
+            ToolbarItemGroup {
+                Menu {
+                    Button("Scan Barcode…", systemImage: "barcode.viewfinder") { sheet = .scanVinyl }
+                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                    Button("Add Record Manually…", systemImage: "square.and.pencil") { sheet = .newVinyl }
+                        .keyboardShortcut("n")
+                    Button("Add to Wishlist…", systemImage: "heart") { sheet = .newVinylWishlist }
+                    Button("New Smart Collection…", systemImage: "sparkles.rectangle.stack") { sheet = .newVinylCollection }
+                } label: {
+                    Label("Add", systemImage: "plus")
+                }
+            }
+        } else {
+            bookToolbarContent
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var bookToolbarContent: some ToolbarContent {
         ToolbarItemGroup {
             Menu {
                 let rows = books.map(BookRow.init)
@@ -343,30 +456,66 @@ struct Sidebar: View {
             .padding(.top, 14)
             .padding(.bottom, 10)
 
-            ForEach(AppSection.allCases) { section in
-                Button { selection = section } label: {
+            // Accordion: the group of the selected section is the one that is open.
+            ForEach(SidebarGroup.allCases) { group in
+                let isOpen = selection.group == group
+                Button {
+                    if !isOpen, let first = group.sections.first { selection = first }
+                } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: section.symbol)
-                            .font(.system(size: 17))
+                        Image(systemName: group.symbol)
+                            .font(.system(size: 17, weight: .semibold))
                             .frame(width: 44, height: 44)
                         if isExpanded {
-                            Text(section.rawValue)
-                                .font(.system(size: 14, weight: .medium))
+                            Text(group.rawValue)
+                                .font(.system(size: 14, weight: .semibold))
                                 .lineLimit(1)
                             Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .rotationEffect(.degrees(isOpen ? 90 : 0))
+                                .foregroundStyle(Theme.secondary)
                         }
                     }
                     .padding(.trailing, isExpanded ? 14 : 0)
-                    // Collapsed: exactly the icon's circle. Expanded: fill the sidebar width.
                     .frame(maxWidth: isExpanded ? .infinity : 44, alignment: .leading)
-                    .foregroundStyle(selection == section ? Color.white : Theme.ink)
-                    .background(Capsule().fill(selection == section ? Theme.accent : Color.clear))
+                    .foregroundStyle(Theme.ink)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .help(section.rawValue)
-                .accessibilityLabel(section.rawValue)
+                .help(group.rawValue)
+                .accessibilityLabel(group.rawValue)
+                .accessibilityAddTraits(isOpen ? .isSelected : [])
+
+                if isOpen {
+                    ForEach(group.sections) { section in
+                        Button { selection = section } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: section.symbol)
+                                    .font(.system(size: 17))
+                                    .frame(width: 44, height: 44)
+                                if isExpanded {
+                                    Text(section.rawValue)
+                                        .font(.system(size: 14, weight: .medium))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                            .padding(.trailing, isExpanded ? 14 : 0)
+                            // Collapsed: exactly the icon's circle. Expanded: fill the sidebar width.
+                            .frame(maxWidth: isExpanded ? .infinity : 44, alignment: .leading)
+                            .foregroundStyle(selection == section ? Color.white : Theme.ink)
+                            .background(Capsule().fill(selection == section ? Theme.accent : Color.clear))
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .help(section.rawValue)
+                        .accessibilityLabel(section.rawValue)
+                        .transition(.opacity)
+                    }
+                }
             }
             Spacer()
 
@@ -395,6 +544,7 @@ struct Sidebar: View {
         .frame(width: isExpanded ? 210 : 96, alignment: .leading)
         .background(Theme.panel.opacity(0.5))
         .animation(.easeInOut(duration: 0.2), value: isExpanded)
+        .animation(.easeInOut(duration: 0.2), value: selection.group)
     }
 }
 
@@ -439,5 +589,5 @@ struct SearchResultsView: View {
 
 #Preview {
     ContentView()
-        .modelContainer(for: [Book.self, Series.self, Author.self, SmartCollection.self, Shelf.self], inMemory: true)
+        .modelContainer(for: [Book.self, Series.self, Author.self, SmartCollection.self, Shelf.self, VinylRecord.self, VinylSmartCollection.self], inMemory: true)
 }
