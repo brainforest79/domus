@@ -20,26 +20,284 @@ enum LibraryLayout: String, CaseIterable, Identifiable {
     }
 }
 
-/// Right-click actions shared by every library layout.
+/// Which books are selected while the library is in "Select" mode. Injected by `LibraryView`;
+/// outside of it (series pages, search results) no selection exists and books open normally.
+@Observable
+final class BookSelection {
+    var isSelecting = false
+    var ids: Set<PersistentIdentifier> = []
+    /// Books waiting for the user to confirm a bulk delete.
+    var pendingDelete: [Book]?
+    /// Brief confirmation shown after an action; clears itself.
+    var message: String?
+    private var messageTask: Task<Void, Never>?
+
+    func announce(_ text: String) {
+        message = text
+        messageTask?.cancel()
+        messageTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            message = nil
+        }
+    }
+
+    func contains(_ book: Book) -> Bool { ids.contains(book.persistentModelID) }
+
+    func toggle(_ book: Book) {
+        if !ids.insert(book.persistentModelID).inserted { ids.remove(book.persistentModelID) }
+    }
+
+    func stop() {
+        isSelecting = false
+        ids = []
+    }
+}
+
+/// The actions available for one or several books. Used by the right-click menu and the selection bar.
+struct BookActionMenu: View {
+    let books: [Book]
+    /// Called after a single book is marked as read, to offer a rating and review.
+    var onFinished: (Book) -> Void = { _ in }
+    let onDelete: ([Book]) -> Void
+    /// Called with a short confirmation (e.g. "Added 3 books to “Classics”") after an action is performed.
+    var onPerformed: (String) -> Void = { _ in }
+    @Query(sort: \Shelf.name) private var shelves: [Shelf]
+
+    /// "“Dune”" for one book, "3 books" for several.
+    private func subject(_ list: [Book]) -> String {
+        list.count == 1 ? "“\(list[0].title)”" : "\(list.count) books"
+    }
+
+    var body: some View {
+        let owned = books.filter { !$0.isWishlist }
+        let wished = books.filter(\.isWishlist)
+        if !wished.isEmpty {
+            Button(wished.count == 1 ? "I Own This Now" : "I Own These Now") {
+                wished.forEach { $0.markOwned() }
+                onPerformed("Moved \(subject(wished)) to your library")
+            }
+        }
+        if !owned.isEmpty {
+            let allReading = owned.allSatisfy(\.isReading)
+            let allRead = owned.allSatisfy(\.isRead)
+            let allDNF = owned.allSatisfy(\.isDNF)
+            Button(allReading ? "Stop Reading" : "Start Reading") {
+                owned.forEach { $0.setReading(!allReading) }
+                onPerformed(allReading ? "Stopped reading \(subject(owned))" : "Started reading \(subject(owned))")
+            }
+            Button(allRead ? "Mark as Unread" : "Mark as Read") {
+                owned.forEach { $0.setRead(!allRead) }
+                if !allRead, owned.count == 1 { onFinished(owned[0]) }
+                onPerformed("Marked \(subject(owned)) as \(allRead ? "unread" : "read")")
+            }
+            Button(allDNF ? "Remove DNF" : "Did Not Finish") {
+                owned.forEach { $0.setDNF(!allDNF) }
+                onPerformed(allDNF ? "Removed DNF from \(subject(owned))" : "Marked \(subject(owned)) as did not finish")
+            }
+        }
+        Divider()
+        Menu("Add to Shelf") {
+            if shelves.isEmpty {
+                Text("No shelves yet")
+            }
+            ForEach(shelves) { shelf in
+                let onShelf = books.allSatisfy { book in shelf.books.contains { $0.persistentModelID == book.persistentModelID } }
+                Button {
+                    if onShelf {
+                        let ids = Set(books.map(\.persistentModelID))
+                        shelf.books.removeAll { ids.contains($0.persistentModelID) }
+                        onPerformed("Removed \(subject(books)) from “\(shelf.name)”")
+                    } else {
+                        for book in books where !shelf.books.contains(where: { $0.persistentModelID == book.persistentModelID }) {
+                            shelf.books.append(book)
+                        }
+                        onPerformed("Added \(subject(books)) to “\(shelf.name)”")
+                    }
+                } label: {
+                    if onShelf { Label(shelf.name, systemImage: "checkmark") } else { Text(shelf.name) }
+                }
+            }
+        }
+        Divider()
+        Button("Delete", role: .destructive) { onDelete(books) }
+    }
+}
+
+/// Adds everything Select mode needs to a screen listing books: the pinned selection bar, the
+/// confirmation toast, the bulk-delete confirmation and the rating sheet. Used by the library and
+/// by search results, so Select mode survives searching.
+struct SelectionSupport: ViewModifier {
+    /// The books on screen, for "Select All".
+    let visibleBooks: [Book]
+    @Environment(BookSelection.self) private var selection
+    @Environment(\.modelContext) private var context
+    @State private var finishedBook: Book?
+
+    private var bar: some View {
+        let chosen = selection.ids.compactMap { context.model(for: $0) as? Book }
+        return HStack(spacing: 14) {
+            Text(chosen.isEmpty ? "Click books to select them" : "\(chosen.count) selected")
+                .font(.system(size: 13, weight: .medium))
+            Button("Select All") { selection.ids = Set(visibleBooks.map(\.persistentModelID)) }
+                .buttonStyle(.plain).foregroundStyle(Theme.accent)
+            Button("Clear") { selection.ids = [] }
+                .buttonStyle(.plain).foregroundStyle(Theme.accent)
+                .disabled(chosen.isEmpty)
+            Spacer()
+            Menu("Actions") {
+                BookActionMenu(books: chosen, onFinished: { finishedBook = $0 },
+                               onDelete: { selection.pendingDelete = $0 },
+                               onPerformed: { selection.announce($0) })
+            }
+            .fixedSize()
+            .disabled(chosen.isEmpty)
+            Button("Done") { selection.stop() }
+                .buttonStyle(PillButtonStyle())
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.panel))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.accent.opacity(0.4)))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            // Pinned above the scrolling content so the actions stay reachable while scrolling.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if selection.isSelecting {
+                    bar
+                        .padding(.horizontal, 40)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity)
+                        .background(Theme.background)
+                        .overlay(alignment: .bottom) { Divider() }
+                }
+            }
+            // Confirmation toast after an action.
+            .overlay(alignment: .bottom) {
+                if let message = selection.message {
+                    Label(message, systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(Theme.ink))
+                        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                        .padding(.bottom, 28)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: selection.message)
+            .sheet(item: $finishedBook) { FinishedBookSheet(book: $0) }
+            .confirmationDialog("Delete \(selection.pendingDelete?.count ?? 0) books?",
+                                isPresented: Binding(get: { selection.pendingDelete != nil }, set: { if !$0 { selection.pendingDelete = nil } })) {
+                Button("Delete Books", role: .destructive) {
+                    let count = selection.pendingDelete?.count ?? 0
+                    selection.pendingDelete?.forEach(context.delete)
+                    selection.announce("Deleted \(count) books")
+                    selection.pendingDelete = nil
+                    selection.ids = []
+                }
+            } message: {
+                Text("This can't be undone.")
+            }
+    }
+}
+
+extension View {
+    func selectionSupport(_ visibleBooks: [Book]) -> some View {
+        modifier(SelectionSupport(visibleBooks: visibleBooks))
+    }
+}
+
+/// Right-click actions shared by every library layout. While books are selected, right-clicking
+/// one of them acts on the whole selection.
 struct BookContextMenu: ViewModifier {
     let book: Book
     @Binding var finishedBook: Book?
     @Environment(\.modelContext) private var context
+    @Environment(BookSelection.self) private var selection: BookSelection?
+
+    private var targets: [Book] {
+        guard let selection, selection.isSelecting, selection.contains(book) else { return [book] }
+        return selection.ids.compactMap { context.model(for: $0) as? Book }
+    }
 
     func body(content: Content) -> some View {
         content.contextMenu {
-            if book.isWishlist {
-                Button("I Own This Now") { book.markOwned() }
-            } else {
-                Button(book.isReading ? "Stop Reading" : "Start Reading") { book.setReading(!book.isReading) }
-                Button(book.isRead ? "Mark as Unread" : "Mark as Read") {
-                    book.setRead(!book.isRead)
-                    if book.isRead { finishedBook = book }
+            BookActionMenu(books: targets, onFinished: { finishedBook = $0 }, onDelete: { books in
+                if books.count > 1, let selection {
+                    selection.pendingDelete = books
+                } else {
+                    let title = books.first?.title ?? ""
+                    books.forEach(context.delete)
+                    selection?.announce("Deleted “\(title)”")
                 }
-                Button(book.isDNF ? "Remove DNF" : "Did Not Finish") { book.setDNF(!book.isDNF) }
+            }, onPerformed: { selection?.announce($0) })
+        }
+    }
+}
+
+/// Selection circle and accent outline for a book in Select mode. Apply it to the cover (or row)
+/// itself so the outline hugs just that, not the text underneath.
+struct SelectionMark: ViewModifier {
+    let book: Book
+    var cornerRadius: CGFloat = 3
+    @Environment(BookSelection.self) private var selection: BookSelection?
+
+    func body(content: Content) -> some View {
+        if let selection, selection.isSelecting {
+            let selected = selection.contains(book)
+            content
+                .overlay(alignment: .topLeading) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20))
+                        .foregroundStyle(selected ? Theme.accent : Color.white)
+                        .background(Circle().fill(selected ? Color.white : Color.black.opacity(0.25)))
+                        .shadow(radius: 2)
+                        .padding(6)
+                }
+                .overlay {
+                    if selected {
+                        RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(Theme.accent, lineWidth: 3)
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func selectionMark(_ book: Book, cornerRadius: CGFloat = 3) -> some View {
+        modifier(SelectionMark(book: book, cornerRadius: cornerRadius))
+    }
+}
+
+/// A book that opens its page when clicked, or toggles its selection while in Select mode.
+/// Set `marksSelection` to false when the label draws its own `selectionMark` (e.g. on the cover only).
+struct BookLink<Label: View>: View {
+    let book: Book
+    var marksSelection = true
+    @ViewBuilder let label: () -> Label
+    @Environment(BookSelection.self) private var selection: BookSelection?
+
+    var body: some View {
+        if let selection, selection.isSelecting {
+            Button { selection.toggle(book) } label: {
+                if marksSelection {
+                    label().selectionMark(book, cornerRadius: 0)
+                } else {
+                    label()
+                }
             }
-            Divider()
-            Button("Delete", role: .destructive) { context.delete(book) }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selection.contains(book) ? .isSelected : [])
+        } else {
+            NavigationLink(value: book, label: label)
+                .buttonStyle(.plain)
         }
     }
 }
@@ -69,10 +327,9 @@ struct BookListView: View {
     var body: some View {
         LazyVStack(spacing: 0) {
             ForEach(books) { book in
-                NavigationLink(value: book) {
+                BookLink(book: book) {
                     BookListRow(book: book)
                 }
-                .buttonStyle(.plain)
                 .modifier(BookContextMenu(book: book, finishedBook: $finishedBook))
                 Divider().opacity(0.5)
             }
@@ -161,10 +418,9 @@ struct BookSpinesView: View {
     var body: some View {
         FlowLayout(spacing: 6) {
             ForEach(books) { book in
-                NavigationLink(value: book) {
+                BookLink(book: book) {
                     BookSpine(book: book)
                 }
-                .buttonStyle(.plain)
                 .modifier(BookContextMenu(book: book, finishedBook: $finishedBook))
                 .help(book.title)
             }

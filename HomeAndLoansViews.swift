@@ -105,7 +105,7 @@ struct HomeView: View {
     private func shelf(_ title: String, books: [Book], tracksArrival: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             Text(title).font(Theme.serif(24))
-            ScrollView(.horizontal, showsIndicators: false) {
+            HorizontalShelf {
                 LazyHStack(alignment: .top, spacing: 28) {
                     ForEach(books) { book in
                         let isArriving = tracksArrival && arrival?.isFlying(book) == true
@@ -121,6 +121,61 @@ struct HomeView: View {
                 .padding(.vertical, 10)
             }
         }
+    }
+}
+
+/// A horizontally scrolling row. Scrolls with a trackpad or shift + mouse wheel, and shows arrow
+/// buttons at the edges whenever more content is hidden in that direction, so it also works with a mouse.
+struct HorizontalShelf<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var position = ScrollPosition()
+    @State private var metrics = Metrics()
+
+    private struct Metrics: Equatable {
+        var offset: CGFloat = 0
+        var contentWidth: CGFloat = 0
+        var visibleWidth: CGFloat = 0
+    }
+
+    private var canScrollBack: Bool { metrics.offset > 1 }
+    private var canScrollForward: Bool { metrics.offset + metrics.visibleWidth < metrics.contentWidth - 1 }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            content()
+        }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Metrics.self) { geometry in
+            Metrics(offset: geometry.contentOffset.x,
+                    contentWidth: geometry.contentSize.width,
+                    visibleWidth: geometry.visibleRect.width)
+        } action: { _, new in
+            metrics = new
+        }
+        .overlay(alignment: .leading) { if canScrollBack { arrow("chevron.left", step: -1) } }
+        .overlay(alignment: .trailing) { if canScrollForward { arrow("chevron.right", step: 1) } }
+        .animation(.easeInOut(duration: 0.15), value: canScrollBack)
+        .animation(.easeInOut(duration: 0.15), value: canScrollForward)
+    }
+
+    private func arrow(_ symbol: String, step: CGFloat) -> some View {
+        Button {
+            // Move by most of a screenful, clamped to the ends.
+            let target = metrics.offset + step * metrics.visibleWidth * 0.8
+            let clamped = min(max(target, 0), max(metrics.contentWidth - metrics.visibleWidth, 0))
+            withAnimation(.easeInOut(duration: 0.3)) { position.scrollTo(x: clamped) }
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(Theme.ink)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Theme.panel))
+                .shadow(color: .black.opacity(0.2), radius: 5, y: 2)
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .accessibilityLabel(step < 0 ? "Scroll back" : "Scroll forward")
+        .padding(.horizontal, 6)
     }
 }
 

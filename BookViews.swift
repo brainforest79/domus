@@ -11,6 +11,7 @@ struct BookCard: View {
         VStack(alignment: .leading, spacing: 10) {
             CoverView(book: book, width: width)
                 .overlay(alignment: .topTrailing) { badges }
+                .selectionMark(book)
             VStack(alignment: .leading, spacing: 2) {
                 Text(book.title)
                     .font(.system(size: 13, weight: .medium))
@@ -62,10 +63,9 @@ struct BookGrid: View {
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: coverWidth, maximum: coverWidth + 40), spacing: coverWidth < 120 ? 20 : 28, alignment: .top)], alignment: .leading, spacing: coverWidth < 120 ? 24 : 34) {
             ForEach(books) { book in
-                NavigationLink(value: book) {
+                BookLink(book: book, marksSelection: false) {
                     BookCard(book: book, width: coverWidth)
                 }
-                .buttonStyle(.plain)
                 .modifier(BookContextMenu(book: book, finishedBook: $finishedBook))
             }
             if let onAdd {
@@ -233,6 +233,8 @@ struct LibraryView: View {
     @State private var showNewShelf = false
     @State private var editingShelf: Shelf?
     @State private var shelfToDelete: Shelf?
+    @Environment(BookSelection.self) private var selection
+    @State private var showGenres = false
     /// Remembered between launches; covers is the default.
     @AppStorage("libraryLayout") private var layoutRaw = LibraryLayout.covers.rawValue
 
@@ -262,6 +264,71 @@ struct LibraryView: View {
             }
         }
         return sortedGrouped(filtered)
+    }
+
+    /// Turns Select mode on or off; styled like the Genres chip beside it.
+    private var selectButton: some View {
+        let active = selection.isSelecting
+        return Button {
+            if active { selection.stop() } else { selection.isSelecting = true }
+        } label: {
+            Label(active ? "Done" : "Select", systemImage: active ? "checkmark" : "checkmark.circle")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(active ? Color.white : Theme.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(active ? Theme.ink : Theme.panel))
+        }
+        .buttonStyle(.plain)
+        .disabled(books.isEmpty)
+    }
+
+    /// Chip at the far right of the shelf row; opens the genre filter in a popover.
+    private var genreFilterButton: some View {
+        let active = !selectedGenres.isEmpty
+        return Button { showGenres = true } label: {
+            Label(active ? "Genres · \(selectedGenres.count)" : "Genres", systemImage: "tag")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(active ? Color.white : Theme.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(active ? Theme.ink : Theme.panel))
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showGenres, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Filter by genre").font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    if active {
+                        Button("Clear") { selectedGenres.removeAll() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
+                ScrollView {
+                    FlowLayout(spacing: 8) {
+                        ForEach(allGenres, id: \.self) { genre in
+                            let selected = selectedGenres.contains(genre)
+                            Button {
+                                if selected { selectedGenres.remove(genre) } else { selectedGenres.insert(genre) }
+                            } label: {
+                                GenreChip(text: genre, isSelected: selected)
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 360)
+            }
+            .padding(16)
+            .frame(width: 420)
+        }
+        .help("Filter by genre")
     }
 
     /// Sorts by the chosen field. Books in the same series stay together, ordered by their position
@@ -346,10 +413,17 @@ struct LibraryView: View {
                     .fixedSize()
                 }
 
-                ShelfBar(shelves: shelves, selected: $selectedShelf,
-                         onNew: { showNewShelf = true },
-                         onEdit: { editingShelf = $0 },
-                         onDelete: { shelfToDelete = $0 })
+                HStack(alignment: .top, spacing: 16) {
+                    ShelfBar(shelves: shelves, selected: $selectedShelf,
+                             onNew: { showNewShelf = true },
+                             onEdit: { editingShelf = $0 },
+                             onDelete: { shelfToDelete = $0 })
+                    Spacer(minLength: 0)
+                    HStack(spacing: 8) {
+                        if !allGenres.isEmpty { genreFilterButton }
+                        selectButton
+                    }
+                }
 
                 if let selectedShelf {
                     HStack(spacing: 12) {
@@ -358,28 +432,10 @@ struct LibraryView: View {
                             .buttonStyle(.plain)
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(Theme.accent)
-                    }
-                }
-
-                if !allGenres.isEmpty {
-                    FlowLayout(spacing: 8) {
-                        ForEach(allGenres, id: \.self) { genre in
-                            let selected = selectedGenres.contains(genre)
-                            Button {
-                                if selected { selectedGenres.remove(genre) } else { selectedGenres.insert(genre) }
-                            } label: {
-                                GenreChip(text: genre, isSelected: selected)
-                            }
+                        Button("Delete Shelf") { shelfToDelete = selectedShelf }
                             .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                        if !selectedGenres.isEmpty {
-                            Button("Clear") { selectedGenres.removeAll() }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Theme.accent)
-                                .padding(.horizontal, 6)
-                        }
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.red)
                     }
                 }
 
@@ -391,6 +447,7 @@ struct LibraryView: View {
             }
             .padding(40)
         }
+        .selectionSupport(visibleBooks)
         .sheet(isPresented: $showNewShelf) {
             ShelfEditor(shelf: nil) { selectedShelf = $0 }
         }

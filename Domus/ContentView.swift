@@ -72,6 +72,8 @@ struct ContentView: View {
     @State private var search = ""
     @State private var sheet: ActiveSheet?
     @State private var arrival = BookArrival()
+    /// Lives here, above the library and search results, so Select mode survives searching.
+    @State private var selection = BookSelection()
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -108,6 +110,7 @@ struct ContentView: View {
         // Hide the window title ("BOOKS") shown in the title bar.
         .toolbar(removing: .title)
         .environment(arrival)
+        .environment(selection)
         .coordinateSpace(.named("app"))
         .overlay { BookArrivalOverlay(arrival: arrival) }
         // Exposes "focus search" to the Edit menu command (⌘F), which works from anywhere in the window.
@@ -116,9 +119,14 @@ struct ContentView: View {
             // Typing while on a book or author page returns to the results.
             if !path.isEmpty { path = NavigationPath() }
         }
+        .onChange(of: path.count) {
+            // Opening a series or author page (e.g. from search) leaves Select mode, which only exists on the list screens.
+            if !path.isEmpty { selection.stop() }
+        }
         .onChange(of: section) {
             path = NavigationPath()
             search = ""
+            selection.stop()
         }
         .fileImporter(isPresented: $showEPUBImporter, allowedContentTypes: [.epub], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
@@ -248,6 +256,7 @@ struct ContentView: View {
         .frame(maxWidth: 560)
         .padding(.horizontal, 40)
         .padding(.top, 14)
+        .padding(.bottom, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.background)
     }
@@ -405,6 +414,7 @@ struct SearchResultsView: View {
             }
             .padding(40)
         }
+        .selectionSupport(matchingBooks)
     }
 }
 
