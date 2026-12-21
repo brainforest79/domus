@@ -74,6 +74,7 @@ struct ContentView: View {
     @State private var arrival = BookArrival()
     /// Lives here, above the library and search results, so Select mode survives searching.
     @State private var selection = BookSelection()
+    @State private var newGenreName = ""
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -131,6 +132,24 @@ struct ContentView: View {
         .fileImporter(isPresented: $showEPUBImporter, allowedContentTypes: [.epub], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
             Task { await importEPUBs(urls) }
+        }
+        // Asks for the name of a new genre chosen from a book's (or the selection's) Genres menu.
+        .alert("New Genre", isPresented: Binding(get: { selection.genreTarget != nil }, set: { if !$0 { selection.genreTarget = nil } })) {
+            TextField("Genre name", text: $newGenreName)
+            Button("Add") {
+                let name = newGenreName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty, let targets = selection.genreTarget {
+                    for book in targets where !book.genres.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+                        book.genres.append(name)
+                    }
+                    selection.announce("Added “\(name)” to \(targets.count == 1 ? "“\(targets[0].title)”" : "\(targets.count) books")")
+                }
+                newGenreName = ""
+                selection.genreTarget = nil
+            }
+            Button("Cancel", role: .cancel) { newGenreName = "" }
+        } message: {
+            Text("Add this genre to \(selection.genreTarget?.count ?? 0) selected \(selection.genreTarget?.count == 1 ? "book" : "books").")
         }
         .alert("Couldn't add EPUB", isPresented: Binding(get: { epubError != nil }, set: { if !$0 { epubError = nil } })) {
             Button("OK") { epubError = nil }

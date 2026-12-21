@@ -28,6 +28,8 @@ final class BookSelection {
     var ids: Set<PersistentIdentifier> = []
     /// Books waiting for the user to confirm a bulk delete.
     var pendingDelete: [Book]?
+    /// Books waiting for the user to type the name of a new genre to give them.
+    var genreTarget: [Book]?
     /// Brief confirmation shown after an action; clears itself.
     var message: String?
     private var messageTask: Task<Void, Never>?
@@ -62,7 +64,22 @@ struct BookActionMenu: View {
     let onDelete: ([Book]) -> Void
     /// Called with a short confirmation (e.g. "Added 3 books to “Classics”") after an action is performed.
     var onPerformed: (String) -> Void = { _ in }
+    /// When set, the Genres menu offers "New Genre…" and calls this so the host can ask for the name.
+    var onNewGenre: (([Book]) -> Void)?
     @Query(sort: \Shelf.name) private var shelves: [Shelf]
+    @Query private var allBooks: [Book]
+
+    /// Every genre in the library, deduplicated case-insensitively and sorted.
+    private var allGenres: [String] {
+        var seen = Set<String>()
+        return allBooks.flatMap(\.genres)
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private func has(_ book: Book, genre: String) -> Bool {
+        book.genres.contains { $0.caseInsensitiveCompare(genre) == .orderedSame }
+    }
 
     /// "“Dune”" for one book, "3 books" for several.
     private func subject(_ list: [Book]) -> String {
@@ -119,6 +136,26 @@ struct BookActionMenu: View {
                 }
             }
         }
+        Menu("Genres") {
+            if let onNewGenre {
+                Button("New Genre…") { onNewGenre(books) }
+                if !allGenres.isEmpty { Divider() }
+            }
+            ForEach(allGenres, id: \.self) { genre in
+                let allHave = books.allSatisfy { has($0, genre: genre) }
+                Button {
+                    if allHave {
+                        for book in books { book.genres.removeAll { $0.caseInsensitiveCompare(genre) == .orderedSame } }
+                        onPerformed("Removed “\(genre)” from \(subject(books))")
+                    } else {
+                        for book in books where !has(book, genre: genre) { book.genres.append(genre) }
+                        onPerformed("Added “\(genre)” to \(subject(books))")
+                    }
+                } label: {
+                    if allHave { Label(genre, systemImage: "checkmark") } else { Text(genre) }
+                }
+            }
+        }
         Divider()
         Button("Delete", role: .destructive) { onDelete(books) }
     }
@@ -148,7 +185,8 @@ struct SelectionSupport: ViewModifier {
             Menu("Actions") {
                 BookActionMenu(books: chosen, onFinished: { finishedBook = $0 },
                                onDelete: { selection.pendingDelete = $0 },
-                               onPerformed: { selection.announce($0) })
+                               onPerformed: { selection.announce($0) },
+                               onNewGenre: { selection.genreTarget = $0 })
             }
             .fixedSize()
             .disabled(chosen.isEmpty)
@@ -235,7 +273,8 @@ struct BookContextMenu: ViewModifier {
                     books.forEach(context.delete)
                     selection?.announce("Deleted “\(title)”")
                 }
-            }, onPerformed: { selection?.announce($0) })
+            }, onPerformed: { selection?.announce($0) },
+               onNewGenre: selection.map { sel in { sel.genreTarget = $0 } })
         }
     }
 }
