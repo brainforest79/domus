@@ -558,7 +558,14 @@ struct VinylEditor: View {
                         }
                     }
                     .gridCellColumns(2)
-                    labeled("Discogs ID") { TextField("e.g. r23966828", text: $discogsID) }.gridCellColumns(2)
+                    labeled("Discogs ID") {
+                        TextField("e.g. r23966828", text: $discogsID)
+                            // Pasting "[r4784982]" or a release link leaves just "r4784982".
+                            .onChange(of: discogsID) { _, text in
+                                if let id = VinylLookupQuery(discogsID: text).parsedDiscogsID, text != "r\(id)" { discogsID = "r\(id)" }
+                            }
+                    }
+                    .gridCellColumns(2)
                 }
             }
             .textFieldStyle(.roundedBorder)
@@ -711,7 +718,7 @@ struct VinylEditor: View {
 
     /// Fills the empty fields from a chosen lookup result and downloads its cover if there is none yet.
     /// Nothing is saved until the user clicks Save.
-    private func applyLookup(_ found: VinylMetadata, from sourceName: String) {
+    private func applyLookup(_ found: VinylMetadata, from sourceName: String, notices: [String]) {
         let before = VinylMetadata(
             title: title.trimmingCharacters(in: .whitespacesAndNewlines),
             artist: artist.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -744,6 +751,7 @@ struct VinylEditor: View {
         statusMessage = changed.isEmpty
             ? "\(sourceName) had nothing new to add."
             : "Filled in \(changed.joined(separator: ", ")) from \(sourceName). Review the details, then save."
+        if !notices.isEmpty { statusMessage = ([statusMessage ?? ""] + notices).joined(separator: " ") }
 
         guard coverData == nil, let coverURL = found.coverURL else { return }
         Task {
@@ -848,8 +856,8 @@ private struct VinylRemoteThumbnail: View {
 /// Searches MusicBrainz and Discogs and lets the user pick the matching release.
 struct VinylCandidatesSheet: View {
     let query: VinylLookupQuery
-    /// Called with the chosen release's details and the name of its source.
-    let onSelect: (VinylMetadata, String) -> Void
+    /// Called with the chosen release's details, the name of its source, and notices about how they were obtained.
+    let onSelect: (VinylMetadata, String, [String]) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var candidates: [VinylCandidate] = []
@@ -860,7 +868,7 @@ struct VinylCandidatesSheet: View {
     @State private var artist: String
     @State private var title: String
 
-    init(query: VinylLookupQuery, onSelect: @escaping (VinylMetadata, String) -> Void) {
+    init(query: VinylLookupQuery, onSelect: @escaping (VinylMetadata, String, [String]) -> Void) {
         self.query = query
         self.onSelect = onSelect
         _artist = State(initialValue: query.artist)
@@ -976,8 +984,8 @@ struct VinylCandidatesSheet: View {
     private func choose(_ candidate: VinylCandidate) {
         loadingID = candidate.id
         Task {
-            let metadata = await VinylLookupService.details(for: candidate)
-            onSelect(metadata, candidate.sourceName)
+            let details = await VinylLookupService.details(for: candidate)
+            onSelect(details.metadata, candidate.sourceName, details.notices)
             dismiss()
         }
     }

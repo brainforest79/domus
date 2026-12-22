@@ -48,10 +48,10 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .loans: "arrow.left.arrow.right"
         case .stats: "chart.bar"
         case .vinylHome: "house"
-        case .vinylCollection: "opticaldisc"
-        case .vinylSmartCollections: "sparkles.rectangle.stack"
-        case .vinylLoans: "arrow.left.arrow.right"
-        case .vinylDashboard: "chart.bar"
+        case .vinylCollection: "music.note.list"
+        case .vinylSmartCollections: "wand.and.stars"
+        case .vinylLoans: "person.line.dotted.person"
+        case .vinylDashboard: "waveform"
         }
     }
 }
@@ -449,7 +449,7 @@ struct Sidebar: View {
                     .font(.system(size: 22))
                     .frame(width: 44)
                 if isExpanded {
-                    Text("BOOKS").font(Theme.serif(20, weight: .semibold)).lineLimit(1)
+                    Text("Domus").font(Theme.serif(20, weight: .semibold)).lineLimit(1)
                 }
             }
             .foregroundStyle(Theme.ink)

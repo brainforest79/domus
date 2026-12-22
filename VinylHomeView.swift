@@ -8,14 +8,6 @@ struct VinylHomeView: View {
     let onScan: () -> Void
     let onAdd: () -> Void
 
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: .now) {
-        case 5..<12: "Good morning"
-        case 12..<18: "Good afternoon"
-        default: "Good evening"
-        }
-    }
-
     private var owned: [VinylRecord] { records.filter { !$0.isWishlist } }
     private var onLoan: [VinylRecord] { owned.filter(\.isOnLoan) }
 
@@ -35,7 +27,7 @@ struct VinylHomeView: View {
 
     private var hero: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("\(greeting),\nhappy listening.").font(Theme.serif(44))
+            Text(Greeting.text(for: .listening)).font(Theme.serif(44))
             Text(owned.isEmpty
                  ? "Your shelves are empty. Scan the barcode of a record to start your collection."
                  : "You have \(owned.count) \(owned.count == 1 ? "record" : "records") in your collection. Pick up where you left off, or add a new find.")

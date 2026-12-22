@@ -88,13 +88,29 @@ nonisolated struct VinylLookupQuery: Sendable {
     /// A Discogs release code as people write it: "r23966828", "[r23966828]", "23966828" or a release URL.
     var discogsID = ""
 
-    /// The release number inside `discogsID`, or nil if there isn't one.
+    /// The release number inside `discogsID`, or nil if there isn't one. A Discogs code such as
+    /// "[r4784982]" pasted into the barcode field by mistake is recognised too.
     var parsedDiscogsID: Int? {
-        guard let digits = discogsID.range(of: #"\d+"#, options: .regularExpression) else { return nil }
-        return Int(discogsID[digits])
+        if let digits = discogsID.range(of: #"\d+"#, options: .regularExpression) { return Int(discogsID[digits]) }
+        return Self.releaseCode(in: barcode)
     }
 
-    var trimmedBarcode: String { barcode.filter { $0.isNumber } }
+    /// The number in text that is only a Discogs code: "r4784982" or "[r4784982]".
+    private static func releaseCode(in text: String) -> Int? {
+        text.wholeMatch(of: /\s*\[?\s*[rR](\d+)\s*\]?\s*/).flatMap { Int($0.1) }
+    }
+
+    /// Digits of the barcode field; empty when that field actually holds a Discogs code.
+    var trimmedBarcode: String { Self.releaseCode(in: barcode) == nil ? barcode.filter { $0.isNumber } : "" }
+
+    /// The barcode as given plus its other spelling. A 12-digit UPC-A and the 13-digit EAN-13 with a
+    /// leading 0 are the same code, but a source may have stored either one.
+    var barcodeVariants: [String] {
+        let code = trimmedBarcode
+        if code.count == 13, code.hasPrefix("0") { return [code, String(code.dropFirst())] }
+        if code.count == 12 { return [code, "0" + code] }
+        return code.isEmpty ? [] : [code]
+    }
     var trimmedCatalogNumber: String { catalogNumber.trimmingCharacters(in: .whitespacesAndNewlines) }
     var trimmedArtist: String { artist.trimmingCharacters(in: .whitespacesAndNewlines) }
     var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -252,7 +268,9 @@ nonisolated struct MusicBrainzSource: VinylLookupSource {
     func search(_ query: VinylLookupQuery) async throws -> [VinylCandidate] {
         // Most specific first; later searches only run when the earlier ones find nothing.
         var searches = [String]()
-        if !query.trimmedBarcode.isEmpty { searches.append("barcode:\(query.trimmedBarcode)") }
+        if !query.barcodeVariants.isEmpty {
+            searches.append("(" + query.barcodeVariants.map { "barcode:\($0)" }.joined(separator: " OR ") + ")")
+        }
         if !query.trimmedCatalogNumber.isEmpty { searches.append("catno:\(Self.quoted(query.trimmedCatalogNumber))") }
         var byName = [String]()
         if !query.trimmedArtist.isEmpty { byName.append("artist:\(Self.quoted(query.trimmedArtist))") }
@@ -433,7 +451,8 @@ nonisolated struct DiscogsSource: VinylLookupSource {
 
         // Discogs ANDs all parameters, so try the most specific search first and fall back.
         var searches = [[URLQueryItem]]()
-        if !query.trimmedBarcode.isEmpty { searches.append([URLQueryItem(name: "barcode", value: query.trimmedBarcode)]) }
+        // Discogs matches barcodes exactly, so each spelling is its own search.
+        for code in query.barcodeVariants { searches.append([URLQueryItem(name: "barcode", value: code)]) }
         if !query.trimmedCatalogNumber.isEmpty { searches.append([URLQueryItem(name: "catno", value: query.trimmedCatalogNumber)]) }
         var byName = [URLQueryItem]()
         if !query.trimmedArtist.isEmpty { byName.append(URLQueryItem(name: "artist", value: query.trimmedArtist)) }
@@ -607,11 +626,40 @@ nonisolated enum VinylLookupService {
         return outcome
     }
 
-    /// Fetches the full record for the chosen candidate; falls back to the search data if that fails.
-    static func details(for candidate: VinylCandidate) async -> VinylMetadata {
-        guard let source = sources.first(where: { $0.name == candidate.sourceName }),
-              let full = try? await source.details(for: candidate) else { return candidate.metadata }
-        return full
+    /// The chosen release's details, plus anything the user should be told about how they were obtained.
+    struct Details: Sendable {
+        var metadata: VinylMetadata
+        var notices: [String] = []
+    }
+
+    /// Fetches the full record for the chosen candidate. If that fails the search data is used and a
+    /// notice says so. When the result still has gaps (genres, speed, tracks, Discogs ID) and the
+    /// release has a barcode or catalog number, the matching Discogs release is used to fill them.
+    static func details(for candidate: VinylCandidate) async -> Details {
+        var result = Details(metadata: candidate.metadata)
+        if let source = sources.first(where: { $0.name == candidate.sourceName }) {
+            do {
+                result.metadata = try await source.details(for: candidate)
+            } catch {
+                result.notices.append("The full details from \(source.name) couldn't be loaded (\(error.localizedDescription)); only the search data was used.")
+            }
+        }
+
+        let discogs = DiscogsSource()
+        let metadata = result.metadata
+        let hasGaps = metadata.genres.isEmpty || metadata.speedRPM == nil || metadata.discogsID == nil || metadata.tracks.isEmpty
+        // Only an identifier-based match is trusted; matching by name could pick another pressing.
+        let query = VinylLookupQuery(barcode: metadata.barcode, catalogNumber: metadata.catalogNumber)
+        guard candidate.sourceName != discogs.name, hasGaps, query.isSearchable else { return result }
+
+        // Enrichment is optional: no token, no match, or an error just leaves the result as it is.
+        guard let match = try? await discogs.search(query).first else { return result }
+        let full = (try? await discogs.details(for: match)) ?? match.metadata
+        let before = result.metadata
+        result.metadata.fill(from: full)
+        let added = result.metadata.changedFields(from: before)
+        if !added.isEmpty { result.notices.append("Also added \(added.joined(separator: ", ")) from Discogs.") }
+        return result
     }
 
     /// Candidates with the same barcode + catalog number are one release; the first one wins
@@ -621,7 +669,8 @@ nonisolated enum VinylLookupService {
         var indexByKey = [String: Int]()
         for candidate in candidates {
             let metadata = candidate.metadata
-            let barcode = metadata.barcode.filter(\.isNumber)
+            // Leading zeros are ignored: UPC-A and EAN-13 spellings of one code must match.
+            let barcode = String(metadata.barcode.filter(\.isNumber).drop { $0 == "0" })
             let catalog = metadata.catalogNumber.filter { $0.isLetter || $0.isNumber }.lowercased()
             // Without either identifier there is nothing reliable to compare.
             guard !barcode.isEmpty || !catalog.isEmpty else { kept.append(candidate); continue }

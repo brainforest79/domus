@@ -8,14 +8,6 @@ struct HomeView: View {
     let onAdd: () -> Void
     @Environment(BookArrival.self) private var arrival: BookArrival?
 
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: .now) {
-        case 5..<12: "Good morning"
-        case 12..<18: "Good afternoon"
-        default: "Good evening"
-        }
-    }
-
     private var reading: [Book] { books.filter(\.isReading) }
     /// The book being read right now takes the hero spot; otherwise the oldest unread one.
     private var upNext: Book? { reading.first ?? books.last { !$0.isRead && !$0.isDNF } }
@@ -46,7 +38,7 @@ struct HomeView: View {
     private var hero: some View {
         HStack(alignment: .center, spacing: 50) {
             VStack(alignment: .leading, spacing: 16) {
-                Text("\(greeting),\nhappy reading.")
+                Text(Greeting.text(for: .reading))
                     .font(Theme.serif(44))
                 Text(books.isEmpty
                      ? "Your shelves are empty. Scan the barcode of a book to start your library."

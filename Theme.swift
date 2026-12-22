@@ -14,6 +14,47 @@ enum Theme {
     }
 }
 
+/// The two-line hero message shown on a landing page, worded for the time of day.
+/// To support a new kind of collection, add a case to `Activity` and its lines to `closing(for:)`.
+enum Greeting {
+    enum Activity { case reading, listening }
+
+    private enum Period { case morning, afternoon, evening, night }
+
+    private static func period(at date: Date) -> Period {
+        switch Calendar.current.component(.hour, from: date) {
+        case 5..<12: .morning
+        case 12..<18: .afternoon
+        case 18..<22: .evening
+        default: .night
+        }
+    }
+
+    static func text(for activity: Activity, at date: Date = .now) -> String {
+        let period = period(at: date)
+        let opening = switch period {
+        case .morning: "Good morning"
+        case .afternoon: "Good afternoon"
+        case .evening: "Good evening"
+        case .night: "Still up"
+        }
+        return "\(opening),\n\(closing(for: activity, period: period))"
+    }
+
+    private static func closing(for activity: Activity, period: Period) -> String {
+        switch (activity, period) {
+        case (.reading, .morning): "start the day with a chapter."
+        case (.reading, .afternoon): "time for a quiet chapter."
+        case (.reading, .evening): "unwind with a good book."
+        case (.reading, .night): "one more chapter, then sleep."
+        case (.listening, .morning): "put on something gentle."
+        case (.listening, .afternoon): "spin something good."
+        case (.listening, .evening): "unwind with a record."
+        case (.listening, .night): "one more side, then sleep."
+        }
+    }
+}
+
 /// Dark rounded button like "Start reading" in the mockups.
 struct PillButtonStyle: ButtonStyle {
     var filled = true
