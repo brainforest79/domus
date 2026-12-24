@@ -14,6 +14,8 @@ struct BookEditor: View {
     private let shouldFetchCover: Bool
     /// Called with the newly created book (not when editing an existing one).
     private let onSaved: ((Book) -> Void)?
+    /// When set (and the editor is adding a book), an "Add & Scan Next" button saves the book and then calls this.
+    private let onScanNext: (() -> Void)?
     /// Set when the editor was opened from a series page, so the book joins that series.
     private var startSeries: Series?
     private var startNumber: Double?
@@ -43,10 +45,16 @@ struct BookEditor: View {
     @State private var showImporter = false
     @State private var showCoverScanner = false
     @State private var showSearch = false
+    @State private var confirmDuplicate = false
+    /// Key monitor that lets ⌘V paste a cover when no text field is being edited.
+    @State private var pasteMonitor: Any?
+    /// Remembers which button was pressed while the duplicate confirmation is showing.
+    @State private var scanNextAfterSave = false
 
-    init(book: Book? = nil, prefill: BookMetadata? = nil, series: Series? = nil, nextSeriesNumber: Double? = nil, wishlist: Bool = false, onSaved: ((Book) -> Void)? = nil) {
+    init(book: Book? = nil, prefill: BookMetadata? = nil, series: Series? = nil, nextSeriesNumber: Double? = nil, wishlist: Bool = false, onSaved: ((Book) -> Void)? = nil, onScanNext: (() -> Void)? = nil) {
         self.book = book
         self.onSaved = onSaved
+        self.onScanNext = onScanNext
         shouldFetchCover = book == nil && prefill != nil
         _isWishlist = State(initialValue: book?.isWishlist ?? wishlist)
         if let book {
@@ -104,14 +112,31 @@ struct BookEditor: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button(book == nil ? (isWishlist ? "Add to Wishlist" : "Add Book") : "Save", action: save)
+                if !canSave {
+                    Text("Add a title to save this book.").font(.callout).foregroundStyle(.secondary)
+                }
+                if book == nil, onScanNext != nil {
+                    Button("Add & Scan Next") { attemptSave(scanNext: true) }
+                        .buttonStyle(PillButtonStyle(filled: false))
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!canSave)
+                }
+                Button(book == nil ? (isWishlist ? "Add to Wishlist" : "Add Book") : "Save") { attemptSave(scanNext: false) }
                     .buttonStyle(PillButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSave)
             }
             .padding()
         }
         .frame(width: 900, height: 600)
+        .confirmationDialog("This book is already in your library", isPresented: $confirmDuplicate, titleVisibility: .visible) {
+            Button("Add Anyway") { save(scanNext: scanNextAfterSave) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let existing = existingDuplicate {
+                Text("“\(existing.title)” is already \(existing.isWishlist ? "on your wishlist" : "in your library"). Add it again only if you really want a second copy.")
+            }
+        }
         .sheet(isPresented: $showCoverChooser) {
             CoverChooser(candidates: coverChoices) { choice in
                 apply(choice)
@@ -142,6 +167,11 @@ struct BookEditor: View {
             } else {
                 statusMessage = "That file couldn't be read as an image."
             }
+        }
+        .onAppear { installPasteMonitor() }
+        .onDisappear {
+            if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+            pasteMonitor = nil
         }
         .onAppear {
             // Safety net: make sure a book added from a series page starts out in that series,
@@ -246,10 +276,54 @@ struct BookEditor: View {
                 }
             }
             .textFieldStyle(.roundedBorder)
+            if let existing = existingDuplicate {
+                duplicateWarning(existing)
+            }
             if let statusMessage {
                 Text(statusMessage).font(.callout).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// A book already in the library that this new one would duplicate, or nil.
+    /// Different editions are fine: two books with different ISBNs are never duplicates. Without an
+    /// ISBN on both sides, the same title and author count as a duplicate unless the publisher or
+    /// year shows it's another edition. Only checked when adding, so existing books aren't nagged.
+    private var existingDuplicate: Book? {
+        guard book == nil else { return nil }
+        let newTitle = BookCSVImporter.fold(title)
+        guard !newTitle.isEmpty else { return nil }
+        let newISBN = BookLookupService.canonicalISBN(isbn)
+        let newPublisher = BookCSVImporter.fold(publisher)
+
+        return allBooks.first { other in
+            let otherISBN = BookLookupService.canonicalISBN(other.isbn)
+            if !newISBN.isEmpty, !otherISBN.isEmpty { return newISBN == otherISBN }
+            guard BookCSVImporter.fold(other.title) == newTitle,
+                  BookCSVImporter.sameAuthors(other.authorsText, authors) else { return false }
+            let otherPublisher = BookCSVImporter.fold(other.publisher)
+            if !newPublisher.isEmpty, !otherPublisher.isEmpty, newPublisher != otherPublisher { return false }
+            if let year, let otherYear = other.publishedYear, year != otherYear { return false }
+            return true
+        }
+    }
+
+    private func duplicateWarning(_ existing: Book) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(existing.isWishlist ? "This book is already on your wishlist" : "This book is already in your library")
+                    .font(.callout.weight(.semibold))
+                Text("“\(existing.title)”" + (existing.authorsText.isEmpty ? "" : " by \(existing.authorsText)")
+                     + ". A different edition (different ISBN) is fine.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.4)))
     }
 
     private var seriesSection: some View {
@@ -423,14 +497,16 @@ struct BookEditor: View {
         if year == nil { year = result.year }
         if pageCount == nil { pageCount = result.pageCount }
 
-        // Use the cover the user just saw in the results first. The ISBN lookup below can come back
-        // with a "image not available" placeholder, and it would only run if no cover is set yet.
-        if coverData == nil, let url = result.largeCoverURL {
+        // Use the cover the user just saw and picked in the results, replacing any cover already set:
+        // an earlier scan or lookup can have left a wrong image (e.g. a page from inside the book).
+        // The ISBN lookup below can come back with a "image not available" placeholder, and it would
+        // only run if no cover is set yet.
+        if let url = result.largeCoverURL {
             isFetchingCover = true
             defer { isFetchingCover = false }
             var coverOnly = BookMetadata()
             coverOnly.coverURL = url
-            coverData = await BookLookupService.cover(for: coverOnly)
+            if let picked = await BookLookupService.cover(for: coverOnly) { coverData = picked }
         }
 
         // With an ISBN, the normal lookup fills in the rest (summary, language, and a cover if still missing).
@@ -482,6 +558,24 @@ struct BookEditor: View {
         statusMessage = nil
     }
 
+    /// Makes ⌘V paste the clipboard image as the cover, but only when it can't mean anything else:
+    /// no text field is being edited, none of this editor's own sheets is open, and the clipboard
+    /// really holds an image. In every other case the key press goes through untouched.
+    private func installPasteMonitor() {
+        guard pasteMonitor == nil else { return }
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "v",
+                  event.window === NSApp.keyWindow,
+                  !(event.window?.firstResponder is NSText),
+                  !showSearch, !showCoverChooser, !showCoverScanner, !showImporter,
+                  let pasteboard = Optional(NSPasteboard.general),
+                  pasteboard.data(forType: .png) != nil || pasteboard.data(forType: .tiff) != nil else { return event }
+            pasteImage()
+            return nil
+        }
+    }
+
     private func pasteImage() {
         let pasteboard = NSPasteboard.general
         let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
@@ -492,7 +586,19 @@ struct BookEditor: View {
         }
     }
 
-    private func save() {
+    private var canSave: Bool { !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// Saves right away, or asks first when the book is already in the library.
+    private func attemptSave(scanNext: Bool) {
+        if existingDuplicate != nil {
+            scanNextAfterSave = scanNext
+            confirmDuplicate = true
+        } else {
+            save(scanNext: scanNext)
+        }
+    }
+
+    private func save(scanNext: Bool = false) {
         let target = book ?? Book()
         if book == nil { context.insert(target) }
 
@@ -525,6 +631,7 @@ struct BookEditor: View {
         Task { await AuthorStore.ensureAuthors(for: target, in: context) }
         if book == nil { onSaved?(target) }
         dismiss()
+        if scanNext { onScanNext?() }
     }
 }
 

@@ -16,6 +16,75 @@ extension Series {
     }
 }
 
+/// The "add a book to this series" flow, shared by the series page and the series strip on a book page.
+/// It opens the book editor with the series and next volume number filled in; "Add & Scan Next" saves
+/// the book, opens the scanner, and returns to the editor (same series, next number) with the scan.
+private struct SeriesBookAddingModifier: ViewModifier {
+    let series: Series
+    @Binding var isPresented: Bool
+
+    private struct Step: Identifiable {
+        enum Kind { case editor(BookMetadata?), scan }
+        let id = UUID()
+        let kind: Kind
+    }
+
+    @Query private var allBooks: [Book]
+    @State private var step: Step?
+    @State private var duplicateBook: Book?
+
+    /// The next whole volume number after the highest one already in the series.
+    private var nextNumber: Double {
+        (series.books.flatMap(\.seriesPositions).max() ?? 0).rounded(.down) + 1
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isPresented) { _, shown in
+                guard shown else { return }
+                step = Step(kind: .editor(nil))
+                isPresented = false
+            }
+            .sheet(item: $step) { step in
+                switch step.kind {
+                case .editor(let metadata):
+                    BookEditor(prefill: metadata, series: series, nextSeriesNumber: nextNumber) { _ in
+                    } onScanNext: {
+                        // Defer so this editor finishes dismissing before the scanner appears.
+                        Task { @MainActor in self.step = Step(kind: .scan) }
+                    }
+                case .scan:
+                    ScanSheet(findExisting: { isbn in
+                        let key = BookLookupService.canonicalISBN(isbn)
+                        return allBooks.first { BookLookupService.canonicalISBN($0.isbn) == key }
+                    }, onDuplicate: { existing in
+                        Task { @MainActor in duplicateBook = existing }
+                    }) { metadata, _ in
+                        Task { @MainActor in self.step = Step(kind: .editor(metadata)) }
+                    }
+                }
+            }
+            .alert("Already in your library",
+                   isPresented: Binding(get: { duplicateBook != nil }, set: { if !$0 { duplicateBook = nil } }),
+                   presenting: duplicateBook) { _ in
+                Button("Scan Again") {
+                    duplicateBook = nil
+                    Task { @MainActor in step = Step(kind: .scan) }
+                }
+                Button("Done", role: .cancel) { duplicateBook = nil }
+            } message: { existing in
+                Text("“\(existing.title)” has this ISBN, so adding it again would create an identical copy. A different edition has a different ISBN.")
+            }
+    }
+}
+
+extension View {
+    /// Presents the add-a-book-to-this-series flow whenever `isPresented` becomes true.
+    func seriesBookAdding(series: Series, isPresented: Binding<Bool>) -> some View {
+        modifier(SeriesBookAddingModifier(series: series, isPresented: isPresented))
+    }
+}
+
 enum SeriesSort: String, CaseIterable, Identifiable {
     case title = "Title", genre = "Genre", rating = "Rating"
     var id: String { rawValue }
@@ -327,7 +396,7 @@ struct SeriesDetailView: View {
             }
         }
         .sheet(isPresented: $showEditor) { SeriesEditor(series: series) }
-        .sheet(isPresented: $showNewBook) { BookEditor(series: series, nextSeriesNumber: nextNumber) }
+        .seriesBookAdding(series: series, isPresented: $showNewBook)
         .confirmationDialog("Delete the series “\(series.title)”?", isPresented: $confirmDelete) {
             Button("Delete Series", role: .destructive) {
                 dismiss()

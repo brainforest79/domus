@@ -284,7 +284,7 @@ enum BookCSVImporter {
     }
 
     /// Two author lists match when either is empty, or they share an author (full name or surname).
-    private static func sameAuthors(_ a: String, _ b: String) -> Bool {
+    static func sameAuthors(_ a: String, _ b: String) -> Bool {
         let first = names(a), second = names(b)
         if first.isEmpty || second.isEmpty { return true }
         if !Set(first).isDisjoint(with: second) { return true }

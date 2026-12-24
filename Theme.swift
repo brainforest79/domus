@@ -5,7 +5,7 @@ import AppKit
 enum Theme {
     static let background = Color(red: 0.945, green: 0.933, blue: 0.890)
     static let panel = Color(red: 0.985, green: 0.978, blue: 0.955)
-    static let accent = Color(red: 0.88, green: 0.31, blue: 0.34)
+    static let accent = Color(red: 0.88, green: 0.40, blue: 0.42)
     static let ink = Color(red: 0.11, green: 0.13, blue: 0.20)
     static let secondary = Color(red: 0.11, green: 0.13, blue: 0.20).opacity(0.6)
 
@@ -58,6 +58,7 @@ enum Greeting {
 /// Dark rounded button like "Start reading" in the mockups.
 struct PillButtonStyle: ButtonStyle {
     var filled = true
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -67,7 +68,7 @@ struct PillButtonStyle: ButtonStyle {
             .foregroundStyle(filled ? Color.white : Theme.ink)
             .background(Capsule().fill(filled ? Theme.ink : Color.white.opacity(0.7)))
             .overlay(Capsule().strokeBorder(Theme.ink.opacity(filled ? 0 : 0.2)))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.35)
     }
 }
 

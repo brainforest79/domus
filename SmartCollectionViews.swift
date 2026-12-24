@@ -4,7 +4,23 @@ import SwiftData
 struct SmartCollectionsView: View {
     @Query(sort: \SmartCollection.name) private var collections: [SmartCollection]
     @Query private var books: [Book]
+    @Environment(\.modelContext) private var context
+    /// Set once the built-in collections have been created, so deleting them sticks.
+    @AppStorage("didSeedDefaultSmartCollections") private var didSeedDefaults = false
     @State private var showNew = false
+
+    /// Creates the built-in "no genre" and "no cover" collections the first time.
+    private func seedDefaultsIfNeeded() {
+        guard !didSeedDefaults else { return }
+        didSeedDefaults = true
+        guard collections.isEmpty || !collections.contains(where: { $0.name == "Books with no genre" }) else { return }
+        let noGenre = SmartCollection(name: "Books with no genre")
+        noGenre.onlyWithoutGenre = true
+        let noCover = SmartCollection(name: "Books with no cover")
+        noCover.onlyWithoutCover = true
+        context.insert(noGenre)
+        context.insert(noCover)
+    }
 
     var body: some View {
         ScrollView {
@@ -38,6 +54,7 @@ struct SmartCollectionsView: View {
             .padding(40)
         }
         .sheet(isPresented: $showNew) { SmartCollectionEditor(collection: nil) }
+        .task { seedDefaultsIfNeeded() }
     }
 
     private func row(_ collection: SmartCollection) -> some View {
@@ -124,6 +141,8 @@ struct SmartCollectionEditor: View {
     @State private var authors: [String]
     @State private var genres: [String]
     @State private var requiresAllGenres: Bool
+    @State private var onlyWithoutGenre: Bool
+    @State private var onlyWithoutCover: Bool
     @State private var useFrom: Bool
     @State private var useTo: Bool
     @State private var yearFrom: Int
@@ -136,6 +155,8 @@ struct SmartCollectionEditor: View {
         _authors = State(initialValue: collection?.authors ?? [])
         _genres = State(initialValue: collection?.genres ?? [])
         _requiresAllGenres = State(initialValue: collection?.requiresAllGenres ?? false)
+        _onlyWithoutGenre = State(initialValue: collection?.onlyWithoutGenre ?? false)
+        _onlyWithoutCover = State(initialValue: collection?.onlyWithoutCover ?? false)
         _useFrom = State(initialValue: collection?.yearFrom != nil)
         _useTo = State(initialValue: collection?.yearTo != nil)
         _yearFrom = State(initialValue: collection?.yearFrom ?? 2000)
@@ -170,14 +191,20 @@ struct SmartCollectionEditor: View {
                     picker(title: "Add author", options: allAuthors, selection: $authors)
                 }
                 Section("Genres") {
-                    picker(title: "Add genre", options: allGenres, selection: $genres)
-                    if genres.count > 1 {
+                    Toggle("No genre", isOn: $onlyWithoutGenre)
+                    if !onlyWithoutGenre {
+                        picker(title: "Add genre", options: allGenres, selection: $genres)
+                    }
+                    if !onlyWithoutGenre && genres.count > 1 {
                         Picker("Match", selection: $requiresAllGenres) {
                             Text("Any of these genres").tag(false)
                             Text("All of these genres").tag(true)
                         }
                         .pickerStyle(.segmented)
                     }
+                }
+                Section("Cover") {
+                    Toggle("No cover", isOn: $onlyWithoutCover)
                 }
                 Section("Publication year") {
                     Toggle("From", isOn: $useFrom)
@@ -238,7 +265,9 @@ struct SmartCollectionEditor: View {
     private func apply(to target: SmartCollection) {
         target.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         target.authors = authors
-        target.genres = genres
+        target.genres = onlyWithoutGenre ? [] : genres
+        target.onlyWithoutGenre = onlyWithoutGenre
+        target.onlyWithoutCover = onlyWithoutCover
         target.requiresAllGenres = requiresAllGenres
         target.yearFrom = useFrom ? yearFrom : nil
         target.yearTo = useTo ? yearTo : nil

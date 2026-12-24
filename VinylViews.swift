@@ -388,6 +388,8 @@ struct VinylEditor: View {
 
     let record: VinylRecord?
     private let onSaved: ((VinylRecord) -> Void)?
+    /// When set (and the editor is adding a record), an "Add & Scan Next" button saves and then calls this.
+    private let onScanNext: (() -> Void)?
 
     @State private var title = ""
     @State private var artist = ""
@@ -419,9 +421,10 @@ struct VinylEditor: View {
     /// True when the editor was opened from a barcode scan, so the lookup should start by itself.
     private let startsWithLookup: Bool
 
-    init(record: VinylRecord? = nil, wishlist: Bool = false, scannedBarcode: String? = nil, onSaved: ((VinylRecord) -> Void)? = nil) {
+    init(record: VinylRecord? = nil, wishlist: Bool = false, scannedBarcode: String? = nil, onSaved: ((VinylRecord) -> Void)? = nil, onScanNext: (() -> Void)? = nil) {
         self.record = record
         self.onSaved = onSaved
+        self.onScanNext = onScanNext
         startsWithLookup = scannedBarcode != nil
         if let scannedBarcode { _barcode = State(initialValue: scannedBarcode) }
         _isWishlist = State(initialValue: record?.isWishlist ?? wishlist)
@@ -471,7 +474,13 @@ struct VinylEditor: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(record == nil ? (isWishlist ? "Add to Wishlist" : "Add Record") : "Save", action: save)
+                if record == nil, onScanNext != nil {
+                    Button("Add & Scan Next") { save(scanNext: true) }
+                        .buttonStyle(PillButtonStyle(filled: false))
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Button(record == nil ? (isWishlist ? "Add to Wishlist" : "Add Record") : "Save") { save() }
                     .buttonStyle(PillButtonStyle())
                     .keyboardShortcut(.defaultAction)
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -764,7 +773,7 @@ struct VinylEditor: View {
         }
     }
 
-    private func save() {
+    private func save(scanNext: Bool = false) {
         let target = record ?? VinylRecord()
         if record == nil { context.insert(target) }
         target.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -792,6 +801,7 @@ struct VinylEditor: View {
         target.genres = genres
         if record == nil { onSaved?(target) }
         dismiss()
+        if scanNext { onScanNext?() }
     }
 }
 
@@ -1312,31 +1322,32 @@ struct VinylDashboardView: View {
         let recent = Array(owned.sorted { $0.dateAdded > $1.dateAdded }.prefix(8))
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 32) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Vinyl Dashboard").font(Theme.serif(38))
-                    Text("A look at your collection").foregroundStyle(Theme.secondary)
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 16)], spacing: 16) {
-                    tile("\(owned.count)", "Records", "opticaldisc")
-                    tile("\(owned.reduce(0) { $0 + max($1.discCount, 1) })", "Discs", "circle.circle")
-                    tile("\(records.filter(\.isWishlist).count)", "On wishlist", "heart")
-                    tile("\(records.filter(\.isOnLoan).count)", "On loan", "arrow.left.arrow.right")
-                    if spent > 0 { tile(spent.formatted(.number.precision(.fractionLength(0...2))), "Total spent", "banknote") }
-                }
+            VStack(alignment: .leading, spacing: 30) {
+                Text("Vinyl Stats").font(Theme.serif(32))
+
                 if owned.isEmpty {
                     ContentUnavailableView("No records yet", systemImage: "chart.bar",
-                                           description: Text("Add records to see statistics here."))
-                        .frame(maxWidth: .infinity, minHeight: 240)
+                                           description: Text("Add records to see your stats."))
+                        .frame(maxWidth: .infinity, minHeight: 300)
                 } else {
-                    HStack(alignment: .top, spacing: 32) {
-                        barList("Top genres", Array(genreCounts.prefix(6)))
-                        barList("Top artists", Array(artistCounts.prefix(6)))
-                        barList("By decade", decadeCounts)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 16)], spacing: 16) {
+                        StatTile(value: "\(owned.count)", label: "Records", symbol: "opticaldisc")
+                        StatTile(value: "\(owned.reduce(0) { $0 + max($1.discCount, 1) })", label: "Discs", symbol: "circle.circle")
+                        StatTile(value: "\(records.filter(\.isWishlist).count)", label: "On wishlist", symbol: "heart")
+                        StatTile(value: "\(records.filter(\.isOnLoan).count)", label: "On loan", symbol: "arrow.left.arrow.right")
+                        if spent > 0 {
+                            StatTile(value: spent.formatted(.number.precision(.fractionLength(0...2))), label: "Total spent", symbol: "banknote")
+                        }
                     }
+
+                    HStack(alignment: .top, spacing: 16) {
+                        StatCard(title: "Top genres") { barList(Array(genreCounts.prefix(8)), empty: "No genres set yet.") }
+                        StatCard(title: "Top artists") { barList(Array(artistCounts.prefix(8)), empty: "No artists yet.") }
+                        StatCard(title: "By decade") { barList(decadeCounts, empty: "No years set yet.") }
+                    }
+
                     if !recent.isEmpty {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text("Recently added").font(Theme.serif(22))
+                        StatCard(title: "Recently added") {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 18) {
                                     ForEach(recent) { record in
@@ -1360,46 +1371,17 @@ struct VinylDashboardView: View {
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.label < $1.label }
     }
 
-    private func tile(_ value: String, _ label: String, _ symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 32, height: 32)
-                .background(Circle().fill(Theme.accent.opacity(0.12)))
-            Text(value).font(Theme.serif(32, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
-            Text(label).font(.system(size: 12)).foregroundStyle(Theme.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.panel))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.ink.opacity(0.08)))
-        .accessibilityElement(children: .combine)
-    }
-
     @ViewBuilder
-    private func barList(_ title: String, _ items: [(label: String, count: Int)]) -> some View {
-        if !items.isEmpty {
+    private func barList(_ items: [(label: String, count: Int)], empty: String) -> some View {
+        if items.isEmpty {
+            Text(empty).foregroundStyle(Theme.secondary)
+        } else {
             let maxCount = max(items.map(\.count).max() ?? 1, 1)
-            VStack(alignment: .leading, spacing: 12) {
-                Text(title).font(Theme.serif(22))
+            VStack(spacing: 12) {
                 ForEach(items, id: \.label) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(item.label).font(.system(size: 13)).lineLimit(1)
-                            Spacer()
-                            Text("\(item.count)").font(.system(size: 13, weight: .semibold))
-                        }
-                        GeometryReader { proxy in
-                            Capsule().fill(Theme.accent.opacity(0.8))
-                                .frame(width: max(6, proxy.size.width * CGFloat(item.count) / CGFloat(maxCount)))
-                        }
-                        .frame(height: 6)
-                    }
+                    BarRow(label: item.label, count: item.count, fraction: Double(item.count) / Double(maxCount))
                 }
             }
-            .foregroundStyle(Theme.ink)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
 }

@@ -6,7 +6,23 @@ private struct FocusSearchKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
+/// The scan action for whatever the window is showing: a book scan in the book library,
+/// a record scan in the vinyl library. Drives the File ▸ Scan command.
+struct ScanCommand {
+    let title: String
+    let perform: () -> Void
+}
+
+private struct ScanCommandKey: FocusedValueKey {
+    typealias Value = ScanCommand
+}
+
 extension FocusedValues {
+    var scanCommand: ScanCommand? {
+        get { self[ScanCommandKey.self] }
+        set { self[ScanCommandKey.self] = newValue }
+    }
+
     /// Moves keyboard focus to the library search field.
     var focusSearch: (() -> Void)? {
         get { self[FocusSearchKey.self] }
@@ -111,6 +127,11 @@ private enum ActiveSheet: Identifiable {
 struct ContentView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \Book.title) private var books: [Book]
+    @State private var duplicateBook: Book?
+    /// A book or record to open once a section switch has finished (see `open(_:in:)`).
+    /// Kept as a closure, not a type-erased value: the path needs the concrete `Book` / `VinylRecord`
+    /// to find its navigation destination.
+    @State private var pendingDetail: (() -> Void)?
     @State private var showEPUBImporter = false
     @State private var epubError: String?
     @State private var showCSVImporter = false
@@ -173,6 +194,9 @@ struct ContentView: View {
         .overlay { BookArrivalOverlay(arrival: arrival) }
         // Exposes "focus search" to the Edit menu command (⌘F), which works from anywhere in the window.
         .focusedSceneValue(\.focusSearch, { searchFocused = true })
+        .focusedSceneValue(\.scanCommand, section.group == .vinyl
+            ? ScanCommand(title: "Scan Record…") { sheet = .scanVinyl }
+            : ScanCommand(title: "Scan Book…") { sheet = .scan })
         .onChange(of: search) {
             // Typing while on a book or author page returns to the results.
             if !path.isEmpty { path = NavigationPath() }
@@ -185,6 +209,11 @@ struct ContentView: View {
             path = NavigationPath()
             search = ""
             selection.stop()
+            // A switch made to open a specific book or record: push it now the path has been reset.
+            if let pendingDetail {
+                pendingDetail()
+                self.pendingDetail = nil
+            }
         }
         .fileImporter(isPresented: $showEPUBImporter, allowedContentTypes: [.epub], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
@@ -208,6 +237,22 @@ struct ContentView: View {
         } message: {
             Text("Add this genre to \(selection.genreTarget?.count ?? 0) selected \(selection.genreTarget?.count == 1 ? "book" : "books").")
         }
+        // A scanned ISBN that is already in the library: warn instead of adding a second copy.
+        .alert(duplicateBook?.isWishlist == true ? "Already on your wishlist" : "Already in your library",
+               isPresented: Binding(get: { duplicateBook != nil }, set: { if !$0 { duplicateBook = nil } }),
+               presenting: duplicateBook) { existing in
+            Button("Show Book") {
+                open(existing, in: .library)
+                duplicateBook = nil
+            }
+            Button("Scan Again") {
+                duplicateBook = nil
+                // Defer so the alert finishes dismissing before the scan sheet appears.
+                Task { @MainActor in sheet = .scan }
+            }
+        } message: { existing in
+            Text("“\(existing.title)” has this ISBN, so adding it again would create an identical copy. A different edition has a different ISBN.")
+        }
         .alert("Couldn't add EPUB", isPresented: Binding(get: { epubError != nil }, set: { if !$0 { epubError = nil } })) {
             Button("OK") { epubError = nil }
         } message: {
@@ -227,16 +272,15 @@ struct ContentView: View {
                     search = ""
                 }
             case .scan:
-                ScanSheet { metadata, _ in
+                ScanSheet(findExisting: { isbn in
+                    let key = BookLookupService.canonicalISBN(isbn)
+                    return books.first { BookLookupService.canonicalISBN($0.isbn) == key }
+                }, onDuplicate: { existing in
+                    // Defer so the scan sheet finishes dismissing before the warning appears.
+                    Task { @MainActor in duplicateBook = existing }
+                }) { metadata, _ in
                     // Defer so the scan sheet finishes dismissing before the editor appears.
-                    Task { @MainActor in
-                        if !metadata.isbn.isEmpty, let existing = books.first(where: { $0.isbn == metadata.isbn }) {
-                            section = .library
-                            path.append(existing)
-                        } else {
-                            self.sheet = .newBook(metadata)
-                        }
-                    }
+                    Task { @MainActor in self.sheet = .newBook(metadata) }
                 }
             case .newBook(let metadata):
                 BookEditor(prefill: metadata) { newBook in
@@ -245,6 +289,9 @@ struct ContentView: View {
                     path = NavigationPath()
                     search = ""
                     arrival.start(newBook)
+                } onScanNext: {
+                    // Defer so this editor finishes dismissing before the scanner appears.
+                    Task { @MainActor in self.sheet = .scan }
                 }
             case .newWishlistBook:
                 BookEditor(wishlist: true) { _ in
@@ -266,9 +313,7 @@ struct ContentView: View {
                         // Leading zeros differ between UPC-A and EAN-13 spellings of the same code.
                         func key(_ code: String) -> String { String(code.filter(\.isNumber).drop { $0 == "0" }) }
                         if let existing = vinylRecords.first(where: { !$0.barcode.isEmpty && key($0.barcode) == key(code) }) {
-                            section = .vinylCollection
-                            path = NavigationPath()
-                            path.append(existing)
+                            open(existing, in: .vinylCollection)
                         } else {
                             self.sheet = .newVinylScanned(code)
                         }
@@ -276,7 +321,12 @@ struct ContentView: View {
                 }
             case .newVinylScanned(let code):
                 // Opens with the barcode filled in and the lookup already running.
-                VinylEditor(scannedBarcode: code) { _ in showVinylCollection() }
+                VinylEditor(scannedBarcode: code) { _ in
+                    showVinylCollection()
+                } onScanNext: {
+                    // Defer so this editor finishes dismissing before the scanner appears.
+                    Task { @MainActor in self.sheet = .scanVinyl }
+                }
             case .newVinylWishlist:
                 VinylEditor(wishlist: true) { _ in showVinylCollection() }
             case .newVinylCollection:
@@ -311,6 +361,18 @@ struct ContentView: View {
             } catch {
                 csvError = error.localizedDescription
             }
+        }
+    }
+
+    /// Opens a book or record's page inside `target`. Switching sections resets the navigation path,
+    /// so when the section changes the page is pushed afterwards (from `onChange(of: section)`).
+    private func open(_ item: some Hashable, in target: AppSection) {
+        if section == target {
+            path = NavigationPath()
+            path.append(item)
+        } else {
+            pendingDetail = { path.append(item) }
+            section = target
         }
     }
 
@@ -392,7 +454,6 @@ struct ContentView: View {
             ToolbarItemGroup {
                 Menu {
                     Button("Scan Barcode…", systemImage: "barcode.viewfinder") { sheet = .scanVinyl }
-                        .keyboardShortcut("n", modifiers: [.command, .shift])
                     Button("Add Record Manually…", systemImage: "square.and.pencil") { sheet = .newVinyl }
                         .keyboardShortcut("n")
                     Button("Add to Wishlist…", systemImage: "heart") { sheet = .newVinylWishlist }
@@ -421,7 +482,6 @@ struct ContentView: View {
 
             Menu {
                 Button("Scan ISBN…", systemImage: "barcode.viewfinder") { sheet = .scan }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("Add Book Manually…", systemImage: "square.and.pencil") { sheet = .newBook(nil) }
                     .keyboardShortcut("n")
                 Button("Add to Wishlist…", systemImage: "heart") { sheet = .newWishlistBook }
@@ -445,8 +505,10 @@ struct Sidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image(systemName: "books.vertical.fill")
-                    .font(.system(size: 22))
+                Image("HeaderIcon")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 36, height: 36)
                     .frame(width: 44)
                 if isExpanded {
                     Text("Domus").font(Theme.serif(20, weight: .semibold)).lineLimit(1)

@@ -40,6 +40,18 @@ nonisolated enum BookLookupService {
         isbn.filter { $0.isNumber || $0 == "X" || $0 == "x" }.uppercased()
     }
 
+    /// The ISBN in its 13-digit form, so a book stored with its ISBN-10 matches a scanned ISBN-13
+    /// (and vice versa). Anything that isn't a plain ISBN-10 is returned just normalized.
+    static func canonicalISBN(_ raw: String) -> String {
+        let digits = normalize(raw)
+        guard digits.count == 10 else { return digits }
+        let body = "978" + digits.prefix(9)
+        let values = body.compactMap(\.wholeNumberValue)
+        guard values.count == 12 else { return digits }
+        let sum = values.enumerated().reduce(0) { $0 + $1.element * ($1.offset.isMultiple(of: 2) ? 1 : 3) }
+        return body + String((10 - sum % 10) % 10)
+    }
+
     static func isValidISBN(_ isbn: String) -> Bool {
         let digits = normalize(isbn)
         return digits.count == 10 || (digits.count == 13 && (digits.hasPrefix("978") || digits.hasPrefix("979")))

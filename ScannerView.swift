@@ -77,15 +77,39 @@ struct CameraPreview: NSViewRepresentable {
     let session: AVCaptureSession
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        let layer = AVCaptureVideoPreviewLayer(session: session)
-        layer.videoGravity = .resizeAspectFill
-        view.layer = layer
-        view.wantsLayer = true
-        return view
+        PreviewView(session: session)
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+
+    /// Hosts the preview layer as a sublayer that is sized in `layout()`. Mirroring is a transform on
+    /// that sublayer, not on the view's own layer, so AppKit's layout isn't disturbed.
+    private final class PreviewView: NSView {
+        private let previewLayer: AVCaptureVideoPreviewLayer
+
+        init(session: AVCaptureSession) {
+            previewLayer = AVCaptureVideoPreviewLayer(session: session)
+            super.init(frame: .zero)
+            wantsLayer = true
+            previewLayer.videoGravity = .resizeAspectFill
+            // Mirror the preview like a mirror, so moving a book left moves it left on screen.
+            // Only the preview is flipped; the frames Vision reads for barcodes are left untouched,
+            // because a mirrored barcode can't be decoded.
+            previewLayer.transform = CATransform3DMakeScale(-1, 1, 1)
+            layer?.addSublayer(previewLayer)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            previewLayer.frame = bounds
+            CATransaction.commit()
+        }
+    }
 }
 
 /// Sheet that scans an ISBN barcode (or accepts a typed ISBN) and looks it up online.
@@ -94,6 +118,11 @@ struct ScanSheet: View {
         case starting, scanning, denied, noCamera
         case looking(String)
     }
+
+    /// When set, every scanned or typed ISBN is checked against the library first. A match skips the
+    /// online lookup entirely and is reported through `onDuplicate` instead of `onResult`.
+    var findExisting: ((String) -> Book?)?
+    var onDuplicate: ((Book) -> Void)?
 
     /// Called with the lookup result. Metadata only contains the ISBN if nothing was found.
     let onResult: (BookMetadata, _ found: Bool) -> Void
@@ -128,6 +157,7 @@ struct ScanSheet: View {
                     VStack(spacing: 10) {
                         ProgressView()
                         Text("Looking up \(isbn)…").foregroundStyle(.white)
+                        Text("ISBN copied to the clipboard").font(.caption).foregroundStyle(.white.opacity(0.7))
                     }
                 }
             }
@@ -185,6 +215,15 @@ struct ScanSheet: View {
         errorMessage = nil
         phase = .looking(isbn)
         scanner.stop()
+        // Keep the scanned ISBN on the clipboard so it can be pasted anywhere else.
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(isbn, forType: .string)
+        // Look in the library first: no need to go online for a book that is already here.
+        if let existing = findExisting?(isbn) {
+            onDuplicate?(existing)
+            dismiss()
+            return
+        }
         do {
             if let metadata = try await BookLookupService.lookup(isbn: isbn) {
                 onResult(metadata, true)

@@ -159,7 +159,7 @@ struct StatsView: View {
 }
 
 /// One horizontal bar: name on the left, proportional capsule, count on the right.
-private struct BarRow: View {
+struct BarRow: View {
     let label: String
     let count: Int
     let fraction: Double
@@ -192,7 +192,7 @@ private struct BarRow: View {
     }
 }
 
-private struct StatTile: View {
+struct StatTile: View {
     let value: String
     let label: String
     let symbol: String
@@ -219,7 +219,7 @@ private struct StatTile: View {
     }
 }
 
-private struct StatCard<Content: View>: View {
+struct StatCard<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
 

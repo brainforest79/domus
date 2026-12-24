@@ -1039,7 +1039,7 @@ private struct SeriesBookStrip: View {
                 .onAppear { proxy.scrollTo(current.persistentModelID, anchor: .center) }
             }
         }
-        .sheet(isPresented: $showNewBook) { BookEditor(series: series, nextSeriesNumber: nextNumber) }
+        .seriesBookAdding(series: series, isPresented: $showNewBook)
     }
 
     private func step(_ offset: Int) {

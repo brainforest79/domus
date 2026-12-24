@@ -193,6 +193,10 @@ final class SmartCollection {
     var genres: [String] = []
     /// When true a book needs every listed genre, otherwise any one of them.
     var requiresAllGenres: Bool = false
+    /// When true only books with no genre match.
+    var onlyWithoutGenre: Bool = false
+    /// When true only books with no cover image match.
+    var onlyWithoutCover: Bool = false
     var yearFrom: Int?
     var yearTo: Int?
     var dateCreated: Date = Date.now
@@ -206,6 +210,8 @@ final class SmartCollection {
             let wanted = Set(authors.map { $0.lowercased() })
             guard book.authorList.contains(where: { wanted.contains($0.lowercased()) }) else { return false }
         }
+        if onlyWithoutGenre && !book.genres.isEmpty { return false }
+        if onlyWithoutCover && book.coverData != nil { return false }
         if !genres.isEmpty {
             let owned = Set(book.genres.map { $0.lowercased() })
             let wanted = genres.map { $0.lowercased() }
@@ -224,6 +230,8 @@ final class SmartCollection {
     var ruleSummary: String {
         var parts = [String]()
         if !authors.isEmpty { parts.append(authors.joined(separator: ", ")) }
+        if onlyWithoutGenre { parts.append("No genre") }
+        if onlyWithoutCover { parts.append("No cover") }
         if !genres.isEmpty { parts.append(genres.joined(separator: requiresAllGenres ? " and " : " or ")) }
         switch (yearFrom, yearTo) {
         case let (from?, to?): parts.append(from == to ? "\(from)" : "\(from)–\(to)")
